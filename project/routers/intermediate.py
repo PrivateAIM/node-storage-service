@@ -1,3 +1,4 @@
+from contextlib import closing
 import logging
 import uuid
 from typing import Annotated
@@ -167,21 +168,30 @@ async def retrieve_intermediate_result_from_hub(
         )
 
     # Test decryption first to raise a proper error.
-    encrypted_chunk = next(
+    with closing(
         storage_client.stream_bucket_file(
             object_id,
             chunk_size=crypto.CHUNK_SIZE,
             auth=storage_auth,
         )
-    )
-    remote_node_public_key = get_remote_node_public_key(core_client, remote_node_id)
-    try:
-        crypto.decrypt_default(private_key, remote_node_public_key, encrypted_chunk)
-    except InvalidTag:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to decrypt file with ID {object_id} which was encrypted by node {remote_node_id}.",
-        )
+    ) as chunks:
+        try:
+            encrypted_chunk = next(chunks)
+        except StopIteration:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"File with ID {object_id} is empty.",
+            ) from None
+
+        remote_node_public_key = get_remote_node_public_key(core_client, remote_node_id)
+
+        try:
+            crypto.decrypt_default(private_key, remote_node_public_key, encrypted_chunk)
+        except InvalidTag as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Failed to decrypt file with ID {object_id} which was encrypted by node {remote_node_id}.",
+            ) from e
 
     # This is sync because then StreamingResponse will automatically run it in a thread pool.
     def _stream_file():
