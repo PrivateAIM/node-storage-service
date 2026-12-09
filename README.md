@@ -13,7 +13,7 @@ It uses a local object storage to store intermediate files, as well as to enqueu
 You will need access to a S3 instance and an identification provider that offers a JWKS endpoint for the access
 tokens it issues and a Postgres instance.
 
-For manual installation, you will need Python 3.10 or higher and [Poetry](https://python-poetry.org/) installed.
+For manual installation, you will need Python 3.11 or higher and [Poetry](https://python-poetry.org/) installed.
 Clone the repository and run `poetry install` in the root directory.
 Create a copy of `.env.example`, name it `.env` and configure to your needs.
 Finally, use the command `flame-storage` to start the service.
