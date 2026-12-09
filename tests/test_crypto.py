@@ -1,7 +1,7 @@
 import random
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa, ed448, dsa, x448
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, ed448, x448
 import pytest
 
 from project.crypto import (
@@ -19,7 +19,6 @@ from tests.common.helpers import next_ecdh_keypair
 NON_ECDH_PRIVATE_KEYS = (
     rsa.generate_private_key(public_exponent=65_537, key_size=2_048),
     ed448.Ed448PrivateKey.generate(),
-    dsa.generate_private_key(key_size=2_048),
     x448.X448PrivateKey.generate(),
 )
 

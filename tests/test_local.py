@@ -23,6 +23,7 @@ from tests.common.helpers import (
     get_bucket_file,
     temporarily_change_dependency,
     get_analysis_client_id,
+    next_uuid,
 )
 from tests.common.rest import wrap_bytes_for_request, detail_of
 from tests.common.env import hub_adapter_client_id
@@ -256,3 +257,31 @@ def test_200_upload_local_file(
 
     assert r.status_code == status.HTTP_200_OK
     assert r.read() == blob
+
+
+def test_200_delete_local_file(test_client, s3_object, s3, s3_bucket, analysis_client_id, project_id):
+    object_id = s3_object.object_name.split("/")[-1]
+
+    r = test_client.delete(
+        f"/local/{object_id}",
+        auth=BearerAuth(issue_client_access_token(analysis_client_id)),
+    )
+
+    assert r.status_code == status.HTTP_200_OK
+
+    with pytest.raises(S3Error) as e:
+        s3.stat_object(s3_bucket, f"local/{project_id}/{object_id}")
+
+    assert e.value.code == "NoSuchKey"
+
+
+def test_404_delete_local_file(test_client, analysis_client_id):
+    object_id = next_uuid()
+
+    r = test_client.delete(
+        f"/local/{object_id}",
+        auth=BearerAuth(issue_client_access_token(analysis_client_id)),
+    )
+
+    assert r.status_code == status.HTTP_404_NOT_FOUND
+    assert detail_of(r) == f"Object with ID {object_id} does not exist"
