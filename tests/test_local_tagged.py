@@ -348,3 +348,34 @@ def test_200_upload_local_file(
 
     assert r.status_code == status.HTTP_200_OK
     assert r.read() == blob
+
+
+def test_200_delete_local_file(test_client, rng, analysis_client_id, postgres, s3, s3_bucket, project_id):
+    blob = next_random_bytes(rng)
+    tag_name = next_random_string(charset=string.ascii_lowercase)
+    filename = next_random_string()
+    r = test_client.put(
+        "/local",
+        auth=BearerAuth(issue_client_access_token(analysis_client_id)),
+        files=wrap_bytes_for_request(blob, file_name=filename),
+        data={"tag": tag_name},
+    )
+
+    assert r.status_code == status.HTTP_200_OK
+
+    model = LocalUploadResponse(**r.json())
+
+    r = test_client.delete(
+        f"/local/{model.object_id}",
+        auth=BearerAuth(issue_client_access_token(analysis_client_id)),
+    )
+
+    assert r.status_code == status.HTTP_200_OK
+
+    with pytest.raises(S3Error) as e:
+        s3.stat_object(s3_bucket, f"local/{project_id}/{model.object_id}")
+
+    assert e.value.code == "NoSuchKey"
+
+    with postgres.atomic():
+        assert len(crud.Result.select().where(crud.Result.object_id == str(model.object_id))) == 0

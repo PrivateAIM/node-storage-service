@@ -93,7 +93,7 @@ class LocalTaggedResultListResponse(BaseModel):
     results: Annotated[list[LocalTaggedResult], Field(default_factory=list)]
 
 
-def _get_project_id_for_analysis_or_raise(core_client: flame_hub.CoreClient, analysis_id: str):
+def _get_project_id_for_analysis_or_raise(core_client: flame_hub.CoreClient, analysis_id: str) -> str:
     analysis = core_client.get_analysis(analysis_id)
 
     if analysis is None:
@@ -114,16 +114,18 @@ def _get_object_from_s3(
             f"local/{project_id}/{object_id}",
         )
     except S3Error as e:
-        logger.exception(
-            f"Could not get object `{object_id}` for analysis `{analysis_id}` which is associated to project "
-            f"`{project_id}`."
-        )
-
-        if e.code == "NoSuchKey":
+        if e.code in ("NoSuchKey", "NoSuchObject"):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Object with ID {object_id} does not exist",
             )
+
+        logger.exception(
+            "Could not get object `%s` for analysis `%s` which is associated to project `%s`.",
+            object_id,
+            analysis_id,
+            project_id,
+        )
 
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -413,6 +415,52 @@ async def retrieve_intermediate_result_from_local(
         _iter_response(s3_response),
         media_type=s3_response.headers.get("Content-Type", "application/octet-stream"),
     )
+
+
+@router.delete(
+    "/{object_id}",
+    summary="Delete a file from local storage.",
+    operation_id="deleteLocalFile",
+    name="local.object.delete",
+)
+async def delete_local_result(
+    object_id: uuid.UUID,
+    analysis_id: Annotated[str, Depends(get_analysis_id)],
+    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    s3: Annotated[Minio, Depends(get_local_s3)],
+    db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
+):
+    """Delete a file from the local storage. This means that the file itself is deleted from the S3 and all database
+    entries related to that file are deleted as well."""
+
+    # Retrieve the project ID from the analysis.
+    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
+
+    try:
+        s3.stat_object(settings.s3.bucket, f"local/{project_id}/{object_id}")  # Check if the object exists.
+    except S3Error as e:
+        if e.code in ("NoSuchKey", "NoSuchObject"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Object with ID {object_id} does not exist",
+            )
+        else:
+            logger.exception(
+                "Could not get object `%s` for analysis `%s` which is associated to project `%s`.",
+                object_id,
+                analysis_id,
+                project_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Unexpected error from object store",
+            )
+    else:
+        s3.remove_object(settings.s3.bucket, f"local/{project_id}/{object_id}")
+
+    with db.atomic():
+        crud.Result.delete().where(crud.Result.object_id == object_id).execute()
 
 
 @router.put(

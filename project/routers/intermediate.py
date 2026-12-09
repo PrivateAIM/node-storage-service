@@ -199,7 +199,7 @@ async def retrieve_intermediate_result_from_hub(
             for chunk in storage_client.stream_bucket_file(object_id, chunk_size=crypto.CHUNK_SIZE, auth=storage_auth):
                 yield crypto.decrypt_default(private_key, remote_node_public_key, chunk)
         except InvalidTag:
-            logger.exception(f"Failed to decrypt file with ID {object_id} while streaming.")
+            logger.exception("Failed to decrypt file with ID %s while streaming.", object_id)
             raise
 
     return StreamingResponse(_stream_file())

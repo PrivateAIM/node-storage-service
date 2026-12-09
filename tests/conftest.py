@@ -115,10 +115,14 @@ def override_postgres(use_testcontainers, postgres):
 
 
 @pytest.fixture(scope="package")
-def s3(use_testcontainers):
+def s3_bucket():
+    return os.environ.get("S3__BUCKET", "flame")
+
+
+@pytest.fixture(scope="package")
+def s3(use_testcontainers, s3_bucket):
     access_key = os.environ.get("S3__ACCESS_KEY", "admin")
     secret_key = os.environ.get("S3__SECRET_KEY", "s3cr3t_p4ssw0rd")
-    bucket = os.environ.get("S3__BUCKET", "flame")
     endpoint = os.environ.get("S3__ENDPOINT", "localhost:8333")
     region = os.environ.get("S3__REGION")
     secure = bool(int(os.environ.get("S3__USE_SSL", 0)))
@@ -129,7 +133,7 @@ def s3(use_testcontainers):
             env={
                 "AWS_ACCESS_KEY_ID": access_key,
                 "AWS_SECRET_ACCESS_KEY": secret_key,
-                "S3_BUCKET": bucket,
+                "S3_BUCKET": s3_bucket,
             },
             ports=[8333],
         ).waiting_for(LogMessageWaitStrategy("All enabled components are running and ready to use"))
@@ -143,7 +147,7 @@ def s3(use_testcontainers):
 
     s3 = Minio(endpoint, access_key=access_key, secret_key=secret_key, secure=secure, region=region)
 
-    assert s3.bucket_exists(bucket)
+    assert s3.bucket_exists(s3_bucket)
 
     yield s3
 
@@ -500,12 +504,11 @@ def remote_node_and_private_key(core_client, realm_id):
 
 
 @pytest.fixture
-def s3_object(s3, rng, project_id):
+def s3_object(s3, rng, project_id, s3_bucket):
     blob = next_random_bytes(rng)
     object_name = next_uuid()
-    bucket = os.environ.get("S3__BUCKET", "flame")
     obj = s3.put_object(
-        bucket_name=bucket, object_name=f"local/{project_id}/{object_name}", data=BytesIO(blob), length=len(blob)
+        bucket_name=s3_bucket, object_name=f"local/{project_id}/{object_name}", data=BytesIO(blob), length=len(blob)
     )
     yield obj
-    s3.remove_object(bucket_name=bucket, object_name=obj.object_name)
+    s3.remove_object(bucket_name=s3_bucket, object_name=obj.object_name)
