@@ -138,7 +138,7 @@ async def lifespan(app: FastAPI):
         )
         if not minio.bucket_exists(bucket_name=s.s3.bucket):
             raise RuntimeError(f"Bucket '{s.s3.bucket}' does not exist.")
-        logger.info(f"Connected to S3 object storage under {s.s3.endpoint}.")
+        logger.info("Connected to S3 object storage under %s.", s.s3.endpoint)
 
         postgres = PooledPostgresqlDatabase(
             s.postgres.db,
@@ -156,7 +156,7 @@ async def lifespan(app: FastAPI):
         stack.callback(postgres.close_all)
 
         init_db(postgres)
-        logger.info(f"Connected to database at port {s.postgres.port} to store tags and results.")
+        logger.info("Connected to database at port %s to store tags and results.", s.postgres.port)
 
         app.state.app_state = AppState(
             settings=s,
@@ -261,7 +261,7 @@ def get_server_instance():
         )
 
     async def handle_database_error(_: Request, exc: pw.PeeweeException | DatabaseError):
-        logger.exception(f"Unexpected database error: '{exc}'.")
+        logger.exception("Unexpected database error: '%s'.", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unexpected database error.",
