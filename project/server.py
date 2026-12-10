@@ -10,7 +10,7 @@ from flame_hub import CoreClient, StorageClient, HubAPIError
 from flame_hub.auth import ClientAuth
 from fastapi import FastAPI, Request, HTTPException, Depends
 import httpx2 as httpx
-from minio import Minio
+from minio import Minio, S3Error
 import peewee as pw
 from psycopg2 import DatabaseError
 from playhouse.pool import PooledPostgresqlDatabase
@@ -268,6 +268,15 @@ def get_server_instance():
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unexpected database error.",
+        )
+
+    @_app.exception_handler(S3Error)
+    async def handle_s3_error(_: Request, exc: S3Error):
+        """Generic handler for S3 errors."""
+        logger.exception("Unexpected S3 error: '%s'.", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected S3 error.",
         )
 
     _app.include_router(
