@@ -11,6 +11,7 @@ from project import crud
 from project.dependencies import get_ecdh_private_key
 from project.routers.local import (
     LocalUploadResponse,
+    ProjectMetadata,
 )
 from project.routers.intermediate import (
     IntermediateUploadResponse,
@@ -45,9 +46,9 @@ def test_200_submit_receive_from_local(
     analysis_client_id,
     s3,
     postgres,
+    s3_bucket,
 ):
-    bucket = os.environ.get("S3__BUCKET", "flame")
-    n_objects = len(list(s3.list_objects(bucket, prefix=f"local/{project_id}/", recursive=True)))
+    n_objects = len(list(s3.list_objects(s3_bucket, prefix=f"local/{project_id}/", recursive=True)))
     before_snapshot = _db_snapshot(postgres)
 
     blob = next_random_bytes(rng)
@@ -61,7 +62,7 @@ def test_200_submit_receive_from_local(
 
     # Check that there is exactly one new object inside the S3 bucket, but no new database entries since the result
     # is untagged.
-    assert len(list(s3.list_objects(bucket, prefix=f"local/{project_id}/", recursive=True))) == n_objects + 1
+    assert len(list(s3.list_objects(s3_bucket, prefix=f"local/{project_id}/", recursive=True))) == n_objects + 1
     assert _db_snapshot(postgres) == before_snapshot
 
     model = LocalUploadResponse(**r.json())
@@ -285,3 +286,71 @@ def test_404_delete_local_file(test_client, analysis_client_id):
 
     assert r.status_code == status.HTTP_404_NOT_FOUND
     assert detail_of(r) == f"Object with ID {object_id} does not exist"
+
+
+def test_200_get_project_metadata(test_client, rng, project_id, analysis_client_id):
+    files_count = random.randint(5, 15)
+    total_size = 0
+
+    for _ in range(files_count):
+        size = random.randint(16, 64)
+        blob = next_random_bytes(rng, n=size)
+        total_size += size
+        r = test_client.put(
+            "/local",
+            auth=BearerAuth(issue_client_access_token(analysis_client_id)),
+            files=wrap_bytes_for_request(blob),
+        )
+
+        assert r.status_code == status.HTTP_200_OK
+
+    r = test_client.get(
+        "/local",
+        auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
+        params={
+            "project_id": project_id,
+        },
+    )
+
+    assert r.status_code == status.HTTP_200_OK, r.text
+
+    model = ProjectMetadata(**r.json())
+
+    assert model.total_size != 0
+    assert model.files_count != 0
+    assert model.total_size == total_size
+    assert model.files_count == files_count
+
+
+def test_200_get_project_metadata_for_non_existent_project(test_client):
+    r = test_client.get(
+        "/local",
+        auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
+        params={
+            "project_id": next_uuid(),
+        },
+    )
+
+    assert r.status_code == status.HTTP_200_OK, r.text
+
+    model = ProjectMetadata(**r.json())
+
+    assert model.total_size == 0
+    assert model.files_count == 0
+
+
+def test_403_get_project_metadata(test_client):
+    client_id = next_uuid()
+
+    r = test_client.get(
+        "/local",
+        auth=BearerAuth(issue_client_access_token(client_id)),
+        params={
+            "project_id": next_uuid(),
+        },
+    )
+
+    assert r.status_code == status.HTTP_403_FORBIDDEN, r.text
+    assert detail_of(r) == (
+        f"Only the Hub Adapter client is allowed to delete local results, got client ID '{client_id}'."
+    )

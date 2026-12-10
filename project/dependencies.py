@@ -172,3 +172,14 @@ def get_project_id(
         )
 
     return str(analysis.project_id)
+
+
+def client_is_hub_adapter(
+    client_id: Annotated[str, Depends(get_client_id)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    if client_id != settings.hub_adapter_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Only the Hub Adapter client is allowed to delete local results, got client ID '{client_id}'.",
+        )

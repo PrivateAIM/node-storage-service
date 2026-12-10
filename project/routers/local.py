@@ -20,7 +20,6 @@ from project import crud
 from project.config import Settings
 from project.dependencies import (
     get_analysis_id,
-    get_client_id,
     get_settings,
     get_local_s3,
     get_postgres_db,
@@ -29,6 +28,7 @@ from project.dependencies import (
     get_ecdh_private_key,
     get_node_id,
     get_project_id,
+    client_is_hub_adapter,
 )
 from project.routers.intermediate import IntermediateUploadResponse, submit_intermediate_result_to_hub
 
@@ -92,6 +92,11 @@ class LocalTaggedResult(BaseModel):
 
 class LocalTaggedResultListResponse(BaseModel):
     results: Annotated[list[LocalTaggedResult], Field(default_factory=list)]
+
+
+class ProjectMetadata(BaseModel):
+    total_size: Annotated[int, Field(ge=0)]
+    files_count: Annotated[int, Field(ge=0)]
 
 
 def _get_object_from_s3(
@@ -192,10 +197,10 @@ def _delete_project_from_s3(
     summary="Delete all local results and database entries related to the specified project.",
     operation_id="deleteLocalResults",
     name="local.delete",
+    dependencies=[Depends(client_is_hub_adapter)],
 )
 async def delete_local_results(
     project_id: str,
-    client_id: Annotated[str, Depends(get_client_id)],
     s3: Annotated[Minio, Depends(get_local_s3)],
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
     core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
@@ -204,13 +209,6 @@ async def delete_local_results(
     """Delete all objects in S3 and all Postgres result database entries related to the specified project. Returns a
     200 on success, a 400 if the project is still available on the Hub and a 403 if it is not the Hub Adapter client
     that sends the request. In both error cases nothing is deleted at all."""
-
-    if client_id != settings.hub_adapter_client_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Only the Hub Adapter client is allowed to delete local results, got client ID '{client_id}'.",
-        )
-
     if core_client.get_project(project_id) is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -227,6 +225,44 @@ async def delete_local_results(
     with db.atomic():
         crud.Result.delete().where(crud.Result.object_id.in_(deleted_object_ids)).execute()
         crud.Tag.delete().where(crud.Tag.project_id == project_id).execute()
+
+
+def _get_project_metadata(
+    project_id: str,
+    s3: Minio,
+    settings: Settings,
+) -> tuple[int, int]:
+    total_size, count = 0, 0
+
+    for obj in s3.list_objects(settings.s3.bucket, prefix=f"local/{project_id}/", recursive=True):
+        total_size += obj.size
+        count += 1
+
+    return total_size, count
+
+
+@router.get(
+    "",
+    summary="Get metadata for the specified project.",
+    operation_id="getProjectMetadata",
+    name="local.get",
+    response_model=ProjectMetadata,
+    dependencies=[Depends(client_is_hub_adapter)],
+)
+async def get_project_metadata(
+    project_id: str,
+    s3: Annotated[Minio, Depends(get_local_s3)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    """Returns metadata for the specified project like the total size or count of all files related to that project."""
+    total_size, count = await run_in_threadpool(
+        _get_project_metadata,
+        project_id=project_id,
+        s3=s3,
+        settings=settings,
+    )
+
+    return ProjectMetadata(total_size=total_size, files_count=count)
 
 
 @router.get(
