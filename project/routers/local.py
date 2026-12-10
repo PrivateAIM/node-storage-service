@@ -28,6 +28,7 @@ from project.dependencies import (
     get_storage_client,
     get_ecdh_private_key,
     get_node_id,
+    get_project_id,
 )
 from project.routers.intermediate import IntermediateUploadResponse, submit_intermediate_result_to_hub
 
@@ -93,18 +94,6 @@ class LocalTaggedResultListResponse(BaseModel):
     results: Annotated[list[LocalTaggedResult], Field(default_factory=list)]
 
 
-def _get_project_id_for_analysis_or_raise(core_client: flame_hub.CoreClient, analysis_id: str) -> str:
-    analysis = core_client.get_analysis(analysis_id)
-
-    if analysis is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Analysis with ID {analysis_id} not found",
-        )
-
-    return str(analysis.project_id)
-
-
 def _get_object_from_s3(
     s3: Minio, settings: Settings, project_id: str, object_id: uuid.UUID, analysis_id: str
 ) -> HTTPResponse:
@@ -142,11 +131,11 @@ def _get_object_from_s3(
 )
 async def submit_intermediate_result_to_local(
     analysis_id: Annotated[str, Depends(get_analysis_id)],
+    project_id: Annotated[str, Depends(get_project_id)],
     file: Annotated[UploadFile, File()],
     settings: Annotated[Settings, Depends(get_settings)],
     s3: Annotated[Minio, Depends(get_local_s3)],
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
-    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
     request: Request,
     tag: Annotated[str | None, Form()] = None,
 ):
@@ -154,10 +143,6 @@ async def submit_intermediate_result_to_local(
     Returns a 200 on success.
     This endpoint uploads the file and returns a link with which it can be retrieved.
     An optional tag can be supplied to group the file with other files."""
-
-    # retrieve project id from analysis
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     object_id = uuid.uuid4()
     object_name = f"local/{project_id}/{object_id}"
 
@@ -252,16 +237,12 @@ async def delete_local_results(
     name="local.tags.get",
 )
 async def get_project_tags(
-    analysis_id: Annotated[str, Depends(get_analysis_id)],
-    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
+    project_id: Annotated[str, Depends(get_project_id)],
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
     request: Request,
 ):
     """Get a list of tags assigned to the project for an analysis.
     Returns a 200 on success."""
-
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     with db.atomic():
         db_tags = crud.Tag.select().where(crud.Tag.project_id == project_id)
 
@@ -292,18 +273,15 @@ async def create_object_tag(
     tag_name: str,
     object_id: uuid.UUID,
     analysis_id: Annotated[str, Depends(get_analysis_id)],
+    project_id: Annotated[str, Depends(get_project_id)],
     settings: Annotated[Settings, Depends(get_settings)],
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
     s3: Annotated[Minio, Depends(get_local_s3)],
-    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
     request: Request,
     filename: str | None = None,
 ):
     """Tag a specific object and return that file.
     Returns a 200 on success."""
-
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     # Check if an object with that ID exists and properly release the connection afterward.
     s3_response = await run_in_threadpool(
         _get_object_from_s3,
@@ -340,16 +318,12 @@ async def create_object_tag(
 )
 async def get_results_by_project_tag(
     tag_name: str,
-    analysis_id: Annotated[str, Depends(get_analysis_id)],
+    project_id: Annotated[str, Depends(get_project_id)],
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
-    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
     request: Request,
 ):
     """Get a list of files assigned to a tag.
     Returns a 200 on success."""
-
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     with db.atomic():
         db_tagged_results = (
             crud.Result.select()
@@ -382,16 +356,12 @@ async def get_results_by_project_tag(
 )
 async def retrieve_intermediate_result_from_local(
     analysis_id: Annotated[str, Depends(get_analysis_id)],
+    project_id: Annotated[str, Depends(get_project_id)],
     object_id: uuid.UUID,
     settings: Annotated[Settings, Depends(get_settings)],
     s3: Annotated[Minio, Depends(get_local_s3)],
-    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
 ):
     """Get a local result as file."""
-
-    # retrieve project id from analysis
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     s3_response = await run_in_threadpool(
         _get_object_from_s3,
         s3=s3,
@@ -426,17 +396,13 @@ async def retrieve_intermediate_result_from_local(
 async def delete_local_result(
     object_id: uuid.UUID,
     analysis_id: Annotated[str, Depends(get_analysis_id)],
-    core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
+    project_id: Annotated[str, Depends(get_project_id)],
     settings: Annotated[Settings, Depends(get_settings)],
     s3: Annotated[Minio, Depends(get_local_s3)],
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
 ):
     """Delete a file from the local storage. This means that the file itself is deleted from the S3 and all database
     entries related to that file are deleted as well."""
-
-    # Retrieve the project ID from the analysis.
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     try:
         s3.stat_object(settings.s3.bucket, f"local/{project_id}/{object_id}")  # Check if the object exists.
     except S3Error as e:
@@ -475,6 +441,7 @@ async def upload_local_file(
     request: Request,
     remote_node_id: str,
     analysis_id: Annotated[str, Depends(get_analysis_id)],
+    project_id: Annotated[str, Depends(get_project_id)],
     s3: Annotated[Minio, Depends(get_local_s3)],
     settings: Annotated[Settings, Depends(get_settings)],
     core_client: Annotated[flame_hub.CoreClient, Depends(get_core_client)],
@@ -486,10 +453,6 @@ async def upload_local_file(
     """Upload a local file directly to the FLAME Hub so that the requesting service does not have to load the file in
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
-
-    # Retrieve project id from analysis.
-    project_id = _get_project_id_for_analysis_or_raise(core_client, analysis_id)
-
     # Check for filename in database. If there is no filename, use object_id per default.
     filename = str(object_id)
     with db.atomic():

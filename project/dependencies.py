@@ -157,3 +157,18 @@ def get_analysis_id(
 
     logger.debug(f"Accepted client ID {client_id} as analysis ID via the Keycloak-era fallback")
     return client_id
+
+
+def get_project_id(
+    analysis_id: Annotated[str, Depends(get_analysis_id)],
+    core_client: Annotated[CoreClient, Depends(get_core_client)],
+) -> str:
+    analysis = core_client.get_analysis(analysis_id)
+
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID {analysis_id} not found",
+        )
+
+    return str(analysis.project_id)
