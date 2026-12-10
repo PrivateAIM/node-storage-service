@@ -10,7 +10,7 @@ from flame_hub import CoreClient, StorageClient, HubAPIError
 from flame_hub.auth import ClientAuth
 from fastapi import FastAPI, Request, HTTPException, Depends
 import httpx2 as httpx
-from minio import Minio
+from minio import Minio, S3Error
 import peewee as pw
 from psycopg2 import DatabaseError
 from playhouse.pool import PooledPostgresqlDatabase
@@ -246,9 +246,9 @@ def get_server_instance():
         """Check whether the service is ready to process requests. Responds with a 200 on success."""
         return {"status": "ok"}
 
-    # re-raise as an http exception
     @_app.exception_handler(HubAPIError)
     async def handle_hub_api_error(_: Request, exc: HubAPIError):
+        """Generic handler for Hub API errors."""
         remote_status_code = "unknown"
         if exc.error_response is not None:
             remote_status_code = exc.error_response.status_code
@@ -260,15 +260,24 @@ def get_server_instance():
             detail=error_msg,
         )
 
+    @_app.exception_handler(pw.PeeweeException)
+    @_app.exception_handler(DatabaseError)
     async def handle_database_error(_: Request, exc: pw.PeeweeException | DatabaseError):
+        """Generic handler for database errors."""
         logger.exception("Unexpected database error: '%s'.", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unexpected database error.",
         )
 
-    _app.add_exception_handler(pw.PeeweeException, handle_database_error)
-    _app.add_exception_handler(DatabaseError, handle_database_error)
+    @_app.exception_handler(S3Error)
+    async def handle_s3_error(_: Request, exc: S3Error):
+        """Generic handler for S3 errors."""
+        logger.exception("Unexpected S3 error: '%s'.", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected S3 error.",
+        )
 
     _app.include_router(
         final.router,

@@ -5,12 +5,14 @@ from flame_hub import HubAPIError
 import peewee as pw
 import pytest
 from starlette import status
+from minio import S3Error
 
-from project.dependencies import get_storage_client, get_postgres_db
+from project.dependencies import get_storage_client, get_postgres_db, get_local_s3
 from project.server import load_pyproject, get_server_instance
 from tests.common.auth import BearerAuth, issue_client_access_token
-from tests.common.helpers import temporarily_change_dependency
+from tests.common.helpers import temporarily_change_dependency, next_uuid
 from tests.common.rest import detail_of
+from tests.common.env import hub_adapter_client_id
 
 
 def test_load_pyproject():
@@ -73,3 +75,29 @@ def test_database_exception_handler(test_client, analysis_client_id):
             test_client.app.dependency_overrides.pop(get_postgres_db)
         else:
             test_client.app.dependency_overrides[get_postgres_db] = old_override_postgres
+
+
+@pytest.mark.live
+def test_s3_exception_handler(monkeypatch, test_client, analysis_client_id, s3):
+    def raise_error(*_, **__):
+        raise S3Error(response=None, code="", message="", resource="", request_id="", host_id="")
+
+    monkeypatch.setattr(s3, "list_objects", raise_error)
+
+    old_override_s3 = test_client.app.dependency_overrides.get(get_local_s3, None)
+    test_client.app.dependency_overrides[get_local_s3] = lambda: s3
+
+    try:
+        r = test_client.delete(
+            "/local",
+            auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
+            params={"project_id": next_uuid()},
+        )
+
+        assert r.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR, r.text
+        assert "Unexpected S3 error." == detail_of(r)
+    finally:
+        if old_override_s3 is None:
+            test_client.app.dependency_overrides.pop(get_local_s3)
+        else:
+            test_client.app.dependency_overrides[get_local_s3] = old_override_s3
