@@ -8,6 +8,10 @@ inputs:
     default: ""
     description: "An extra raw tag to apply to the image (e.g. canary, edge)"
     required: false
+  version:
+    default: ""
+    description: "SemVer version to tag the image with. Falls back to the pushed Git tag"
+    required: false
 
 runs:
   using: "composite"
@@ -25,9 +29,9 @@ runs:
       uses: docker/metadata-action@v6
       with:
         images: ghcr.io/${{ github.repository }}
-        # First tag is only set if the input is a valid SemVer.
+        # First tag is only set if the version input or the pushed Git tag is a valid SemVer.
         tags: |
-          type=semver,pattern={{version}}
+          type=semver,pattern={{version}},value=${{ inputs.version }}
           type=sha
           type=raw,value={{date '[dev-]YYYYMMDD[T]HHmmss[Z]' tz='UTC'}}
           type=raw,value=${{ inputs.extra_tag }},enable=${{ inputs.extra_tag != '' }}
