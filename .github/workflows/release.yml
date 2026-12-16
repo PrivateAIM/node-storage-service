@@ -37,7 +37,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
       - name: Create and publish Docker image for the release
-        uses: ./.github/actions/build-push-docker-image
+        uses: tada5hi/craneship@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          version: ${{ needs.release-please.outputs.version }}
+          registryTag: |
+            latest
+            ${{ needs.release-please.outputs.version }}
