@@ -157,3 +157,29 @@ def get_analysis_id(
 
     logger.debug(f"Accepted client ID {client_id} as analysis ID via the Keycloak-era fallback")
     return client_id
+
+
+def get_project_id(
+    analysis_id: Annotated[str, Depends(get_analysis_id)],
+    core_client: Annotated[CoreClient, Depends(get_core_client)],
+) -> str:
+    analysis = core_client.get_analysis(analysis_id)
+
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis with ID {analysis_id} not found",
+        )
+
+    return str(analysis.project_id)
+
+
+def client_is_hub_adapter(
+    client_id: Annotated[str, Depends(get_client_id)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    if client_id != settings.hub_adapter_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Only the Hub Adapter client is allowed to delete local results, got client ID '{client_id}'.",
+        )

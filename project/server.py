@@ -10,7 +10,7 @@ from flame_hub import CoreClient, StorageClient, HubAPIError
 from flame_hub.auth import ClientAuth
 from fastapi import FastAPI, Request, HTTPException, Depends
 import httpx2 as httpx
-from minio import Minio
+from minio import Minio, S3Error
 import peewee as pw
 from psycopg2 import DatabaseError
 from playhouse.pool import PooledPostgresqlDatabase
@@ -21,6 +21,7 @@ from opendp.mod import enable_features
 from project import crypto
 from project.config import CryptoProvider, Settings
 from project.crud import proxy as db_proxy
+from project.jwks import JWKSCache
 from project.models import AppState
 from project.routers import final, intermediate, local
 from project.version import __version__
@@ -45,20 +46,34 @@ def _build_ssl_context(s: Settings) -> ssl.SSLContext:
     return ctx
 
 
-def _build_proxy_mounts(s: Settings, ssl_context: ssl.SSLContext) -> dict[str, httpx.HTTPTransport] | None:
+def _build_proxy_mounts(
+    s: Settings,
+    ssl_context: ssl.SSLContext,
+    transport_cls: type[httpx.HTTPTransport] | type[httpx.AsyncHTTPTransport] = httpx.HTTPTransport,
+) -> dict[str, httpx.HTTPTransport | httpx.AsyncHTTPTransport] | None:
     proxy_mounts = {}
     http_proxy_set = s.proxy.http_url is not None
     https_proxy_set = s.proxy.https_url is not None
 
     if http_proxy_set and https_proxy_set:
-        proxy_mounts["http://"] = httpx.HTTPTransport(proxy=str(s.proxy.http_url))
-        proxy_mounts["https://"] = httpx.HTTPTransport(proxy=str(s.proxy.https_url), verify=ssl_context)
+        proxy_mounts["http://"] = transport_cls(proxy=str(s.proxy.http_url))
+        proxy_mounts["https://"] = transport_cls(proxy=str(s.proxy.https_url), verify=ssl_context)
     elif http_proxy_set or https_proxy_set:
         proxy_url = str(s.proxy.http_url) if http_proxy_set else str(s.proxy.https_url)
-        proxy_mounts["http://"] = httpx.HTTPTransport(proxy=proxy_url)
-        proxy_mounts["https://"] = httpx.HTTPTransport(proxy=proxy_url, verify=ssl_context)
+        proxy_mounts["http://"] = transport_cls(proxy=proxy_url)
+        proxy_mounts["https://"] = transport_cls(proxy=proxy_url, verify=ssl_context)
 
     return proxy_mounts or None
+
+
+def _build_jwks_cache(s: Settings, ssl_context: ssl.SSLContext) -> JWKSCache:
+    def client_factory() -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            verify=ssl_context,
+            mounts=_build_proxy_mounts(s, ssl_context, httpx.AsyncHTTPTransport),
+        )
+
+    return JWKSCache(jwks_url=str(s.oidc.certs_url), client_factory=client_factory)
 
 
 def _get_ecdh_private_key(s: Settings) -> ec.EllipticCurvePrivateKey:
@@ -167,6 +182,7 @@ async def lifespan(app: FastAPI):
             s3_client=minio,
             postgres=postgres,
             start_time=time.monotonic(),
+            jwks_cache=_build_jwks_cache(s, ssl_context),
         )
         logger.info("Building app state done.")
 
@@ -246,9 +262,9 @@ def get_server_instance():
         """Check whether the service is ready to process requests. Responds with a 200 on success."""
         return {"status": "ok"}
 
-    # re-raise as an http exception
     @_app.exception_handler(HubAPIError)
     async def handle_hub_api_error(_: Request, exc: HubAPIError):
+        """Generic handler for Hub API errors."""
         remote_status_code = "unknown"
         if exc.error_response is not None:
             remote_status_code = exc.error_response.status_code
@@ -260,15 +276,24 @@ def get_server_instance():
             detail=error_msg,
         )
 
+    @_app.exception_handler(pw.PeeweeException)
+    @_app.exception_handler(DatabaseError)
     async def handle_database_error(_: Request, exc: pw.PeeweeException | DatabaseError):
+        """Generic handler for database errors."""
         logger.exception("Unexpected database error: '%s'.", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unexpected database error.",
         )
 
-    _app.add_exception_handler(pw.PeeweeException, handle_database_error)
-    _app.add_exception_handler(DatabaseError, handle_database_error)
+    @_app.exception_handler(S3Error)
+    async def handle_s3_error(_: Request, exc: S3Error):
+        """Generic handler for S3 errors."""
+        logger.exception("Unexpected S3 error: '%s'.", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected S3 error.",
+        )
 
     _app.include_router(
         final.router,
