@@ -42,33 +42,43 @@ def is_valid_tag(tag: str) -> bool:
     return _TAG_PATTERN.fullmatch(tag) is not None
 
 
+def create_result(
+    object_id: uuid.UUID | str,
+    analysis_id: str,
+    db: pw.PostgresqlDatabase,
+    filename: str | None = None,
+):
+    with db.atomic():
+        try:
+            crud.Result.create(
+                client_id=analysis_id,  # the `client_id` column holds the analysis id
+                object_id=object_id,
+                filename=filename or str(object_id),
+            )
+        except pw.IntegrityError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"The object ID {object_id} is already persisted for analysis {analysis_id}, but with a "
+                f"different filename than {filename or str(object_id)}.",
+            )
+
+
 def tag_object(
     tag: str,
     db: pw.PostgresqlDatabase,
     project_id: uuid.UUID | str,
     analysis_id: str,
     object_id: uuid.UUID | str,
-    filename: str | None = None,
-):
+) -> crud.Result:
     if not is_valid_tag(tag):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
 
     with db.atomic():
-        # TODO more elegant solution for filename being None?
-        try:
-            result, _ = crud.Result.get_or_create(
-                client_id=analysis_id,  # the `client_id` column holds the analysis id
-                object_id=object_id,
-                filename=filename or "data.bin",
-            )
-        except pw.IntegrityError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"The object ID {object_id} is already persisted for analysis {analysis_id}, but with a "
-                f"different filename than {filename or 'data.bin'}.",
-            )
+        result = crud.Result.get(client_id=analysis_id, object_id=object_id)
         tag, _ = crud.Tag.get_or_create(tag_name=tag, project_id=project_id)
         crud.TaggedResult.get_or_create(tag=tag, result=result)
+
+    return result
 
 
 class LocalUploadResponse(BaseModel):
@@ -151,10 +161,10 @@ async def submit_intermediate_result_to_local(
     object_id = uuid.uuid4()
     object_name = f"local/{project_id}/{object_id}"
 
+    create_result(object_id=object_id, analysis_id=analysis_id, db=db, filename=file.filename)
+
     if tag is not None:
-        tag_object(
-            tag=tag, db=db, project_id=project_id, analysis_id=analysis_id, object_id=object_id, filename=file.filename
-        )
+        tag_object(tag=tag, db=db, project_id=project_id, analysis_id=analysis_id, object_id=object_id)
 
     await run_in_threadpool(
         s3.put_object,
@@ -314,7 +324,6 @@ async def create_object_tag(
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
     s3: Annotated[Minio, Depends(get_local_s3)],
     request: Request,
-    filename: str | None = None,
 ):
     """Tag a specific object and return that file.
     Returns a 200 on success."""
@@ -330,14 +339,7 @@ async def create_object_tag(
     s3_response.close()
     s3_response.release_conn()
 
-    tag_object(tag_name, db, project_id, analysis_id, object_id, filename)
-
-    with db.atomic():
-        result = (
-            crud.Result.select()
-            .where((crud.Result.object_id == object_id) & (crud.Result.client_id == analysis_id))
-            .get()
-        )
+    result = tag_object(tag_name, db, project_id, analysis_id, object_id)
 
     return LocalTaggedResult(
         filename=result.filename,
@@ -490,13 +492,8 @@ async def upload_local_file(
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
     # Check for filename in database. If there is no filename, use object_id per default.
-    filename = str(object_id)
     with db.atomic():
-        result = crud.Result.select().where(
-            (crud.Result.object_id == object_id) & (crud.Result.client_id == analysis_id)
-        )
-        if result.count() == 1:
-            filename = result.get().filename
+        result = crud.Result.get(client_id=analysis_id, object_id=object_id)
 
     s3_response = await run_in_threadpool(
         _get_object_from_s3,
@@ -510,7 +507,7 @@ async def upload_local_file(
     try:
         file = UploadFile(
             file=s3_response,
-            filename=filename,
+            filename=result.filename,
             headers=s3_response.headers,
         )
 
