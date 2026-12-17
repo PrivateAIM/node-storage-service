@@ -73,7 +73,9 @@ The following table shows all available configuration options.
 
 <sup>1)</sup> Only if `CRYPTO__PROVIDER` is set to `raw`  
 <sup>2)</sup> Only if `CRYPTO__PROVIDER` is set to `file`  
-<sup>3)</sup> If only one of the two URLs is set, it will be used for both HTTP and HTTPS transport
+<sup>3)</sup> If only one of the two URLs is set, it will be used for both HTTP and HTTPS transport. The proxy is
+used for requests to the Hub and to `OIDC__CERTS_URL`. Set the standard `NO_PROXY` variable to a comma-separated list of
+hosts that should be reached directly, e.g. the host of a cluster-internal `OIDC__CERTS_URL`.
 
 ## Note on running tests
 
