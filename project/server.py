@@ -21,6 +21,7 @@ from opendp.mod import enable_features
 from project import crypto
 from project.config import CryptoProvider, Settings
 from project.crud import proxy as db_proxy
+from project.jwks import JWKSCache
 from project.models import AppState
 from project.routers import final, intermediate, local
 from project.version import __version__
@@ -45,20 +46,34 @@ def _build_ssl_context(s: Settings) -> ssl.SSLContext:
     return ctx
 
 
-def _build_proxy_mounts(s: Settings, ssl_context: ssl.SSLContext) -> dict[str, httpx.HTTPTransport] | None:
+def _build_proxy_mounts(
+    s: Settings,
+    ssl_context: ssl.SSLContext,
+    transport_cls: type[httpx.HTTPTransport] | type[httpx.AsyncHTTPTransport] = httpx.HTTPTransport,
+) -> dict[str, httpx.HTTPTransport | httpx.AsyncHTTPTransport] | None:
     proxy_mounts = {}
     http_proxy_set = s.proxy.http_url is not None
     https_proxy_set = s.proxy.https_url is not None
 
     if http_proxy_set and https_proxy_set:
-        proxy_mounts["http://"] = httpx.HTTPTransport(proxy=str(s.proxy.http_url))
-        proxy_mounts["https://"] = httpx.HTTPTransport(proxy=str(s.proxy.https_url), verify=ssl_context)
+        proxy_mounts["http://"] = transport_cls(proxy=str(s.proxy.http_url))
+        proxy_mounts["https://"] = transport_cls(proxy=str(s.proxy.https_url), verify=ssl_context)
     elif http_proxy_set or https_proxy_set:
         proxy_url = str(s.proxy.http_url) if http_proxy_set else str(s.proxy.https_url)
-        proxy_mounts["http://"] = httpx.HTTPTransport(proxy=proxy_url)
-        proxy_mounts["https://"] = httpx.HTTPTransport(proxy=proxy_url, verify=ssl_context)
+        proxy_mounts["http://"] = transport_cls(proxy=proxy_url)
+        proxy_mounts["https://"] = transport_cls(proxy=proxy_url, verify=ssl_context)
 
     return proxy_mounts or None
+
+
+def _build_jwks_cache(s: Settings, ssl_context: ssl.SSLContext) -> JWKSCache:
+    def client_factory() -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            verify=ssl_context,
+            mounts=_build_proxy_mounts(s, ssl_context, httpx.AsyncHTTPTransport),
+        )
+
+    return JWKSCache(jwks_url=str(s.oidc.certs_url), client_factory=client_factory)
 
 
 def _get_ecdh_private_key(s: Settings) -> ec.EllipticCurvePrivateKey:
@@ -167,6 +182,7 @@ async def lifespan(app: FastAPI):
             s3_client=minio,
             postgres=postgres,
             start_time=time.monotonic(),
+            jwks_cache=_build_jwks_cache(s, ssl_context),
         )
         logger.info("Building app state done.")
 

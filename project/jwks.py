@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+from typing import Callable
 
 from fastapi import status, HTTPException
 import httpx2 as httpx
@@ -15,13 +16,21 @@ class JWKSCache:
 
     The cache never hits the JWKS endpoint more often than min_refresh_interval (in seconds), no matter if a kid is
     present in the cache or not. max_age (also in seconds) serves as a safety net, so that revoked or rotated-out keys
-    don't live in the cache forever.
+    don't live in the cache forever. client_factory has to return a new client on each call, since the client is closed
+    after every download.
     """
 
-    def __init__(self, jwks_url: str, min_refresh_interval: float = 30.0, max_age: float = 3_600.0) -> None:
+    def __init__(
+        self,
+        jwks_url: str,
+        min_refresh_interval: float = 30.0,
+        max_age: float = 3_600.0,
+        client_factory: Callable[[], httpx.AsyncClient] = httpx.AsyncClient,
+    ) -> None:
         self.jwks_url = jwks_url
         self.min_refresh_interval = min_refresh_interval
         self.max_age = max_age
+        self.client_factory = client_factory
         self.jwks = jwk.JWKSet()
         self.last_success = float("-inf")  # monotonic
         self.last_attempt = float("-inf")  # monotonic, but includes failed attempts
@@ -38,7 +47,7 @@ class JWKSCache:
         return kid is None or self.jwks.get_key(kid) is not None
 
     async def download(self) -> jwk.JWKSet:
-        async with httpx.AsyncClient() as client:
+        async with self.client_factory() as client:
             try:
                 r = await client.get(self.jwks_url)
                 r.raise_for_status()
