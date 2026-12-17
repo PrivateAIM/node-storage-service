@@ -49,18 +49,11 @@ def create_result(
     filename: str | None = None,
 ):
     with db.atomic():
-        try:
-            crud.Result.create(
-                client_id=analysis_id,  # the `client_id` column holds the analysis id
-                object_id=object_id,
-                filename=filename or str(object_id),
-            )
-        except pw.IntegrityError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"The object ID {object_id} is already persisted for analysis {analysis_id}, but with a "
-                f"different filename than {filename or str(object_id)}.",
-            )
+        crud.Result.create(
+            client_id=analysis_id,  # the `client_id` column holds the analysis id
+            object_id=object_id,
+            filename=filename or str(object_id),
+        )
 
 
 def tag_object(
