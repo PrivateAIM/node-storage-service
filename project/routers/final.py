@@ -50,7 +50,11 @@ async def submit_final_single_value_with_local_dp_result_to_hub(
 
     # Apply Laplace mechanism for Local DP
     scale = sensitivity / epsilon  # Laplace scale parameter
-    laplace_mech = make_laplace(input_domain=atom_domain(T=float), input_metric=absolute_distance(T=float), scale=scale)
+    laplace_mech = make_laplace(
+        input_domain=atom_domain(T=float, nan=False),
+        input_metric=absolute_distance(T=float),
+        scale=scale,
+    )
     noisy_value = laplace_mech(raw_value)
 
     noisy_file_content = str(noisy_value).encode("utf-8")

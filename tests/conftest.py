@@ -322,8 +322,7 @@ def test_app(
 
 @pytest.fixture(scope="package")
 def test_client(test_app):
-    enable_features("floating-point")
-    enable_features("contrib")
+    enable_features("contrib", "idealized-numerics")
     # see https://fastapi.tiangolo.com/advanced/testing-events/
     return TestClient(test_app)
 
