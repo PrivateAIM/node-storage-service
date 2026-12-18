@@ -6,6 +6,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import time
+from datetime import timedelta
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 import flame_hub
@@ -21,6 +22,7 @@ from testcontainers.community.postgres import PostgresContainer
 from minio import Minio
 from opendp.mod import enable_features
 
+from project import crud
 from project.config import Settings
 from project.dependencies import (
     get_postgres_db,
@@ -316,6 +318,8 @@ def test_app(
 
     start_time = time.monotonic()
     app.dependency_overrides[get_start_time] = lambda: start_time
+
+    crud.Result.stale_threshold = timedelta(hours=Settings().postgres.stale_threshold)
 
     return app
 

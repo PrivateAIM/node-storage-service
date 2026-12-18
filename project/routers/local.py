@@ -60,16 +60,17 @@ def tag_object(
     tag: str,
     db: pw.PostgresqlDatabase,
     project_id: uuid.UUID | str,
-    analysis_id: str,
     object_id: uuid.UUID | str,
 ) -> crud.Result:
     if not is_valid_tag(tag):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
 
     with db.atomic():
-        result = crud.Result.get(client_id=analysis_id, object_id=object_id)
+        result = crud.Result.get(object_id=object_id)
         tag, _ = crud.Tag.get_or_create(tag_name=tag, project_id=project_id)
         crud.TaggedResult.get_or_create(tag=tag, result=result)
+
+        result.touch()
 
     return result
 
@@ -157,7 +158,7 @@ async def submit_intermediate_result_to_local(
     create_result(object_id=object_id, analysis_id=analysis_id, db=db, filename=file.filename)
 
     if tag is not None:
-        tag_object(tag=tag, db=db, project_id=project_id, analysis_id=analysis_id, object_id=object_id)
+        tag_object(tag=tag, db=db, project_id=project_id, object_id=object_id)
 
     await run_in_threadpool(
         s3.put_object,
@@ -332,7 +333,7 @@ async def create_object_tag(
     s3_response.close()
     s3_response.release_conn()
 
-    result = tag_object(tag_name, db, project_id, analysis_id, object_id)
+    result = tag_object(tag_name, db, project_id, object_id)
 
     return LocalTaggedResult(
         filename=result.filename,
@@ -363,6 +364,9 @@ async def get_results_by_project_tag(
             .where((crud.Tag.project_id == project_id) & (crud.Tag.tag_name == tag_name))
         )
 
+    for result in db_tagged_results:
+        result.touch()
+
     return LocalTaggedResultListResponse(
         results=[
             LocalTaggedResult(
@@ -391,6 +395,7 @@ async def retrieve_intermediate_result_from_local(
     object_id: uuid.UUID,
     settings: Annotated[Settings, Depends(get_settings)],
     s3: Annotated[Minio, Depends(get_local_s3)],
+    db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
 ):
     """Get a local result as file."""
     s3_response = await run_in_threadpool(
@@ -401,6 +406,10 @@ async def retrieve_intermediate_result_from_local(
         object_id=object_id,
         analysis_id=analysis_id,
     )
+
+    with db.atomic():
+        result = crud.Result.get(object_id=object_id)
+        result.touch()
 
     # Manually iterate the response here to properly close the response because StreamingResponse does not do it
     # automatically.
@@ -484,9 +493,9 @@ async def upload_local_file(
     """Upload a local file directly to the FLAME Hub so that the requesting service does not have to load the file in
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
-    # Check for filename in database. If there is no filename, use object_id per default.
     with db.atomic():
-        result = crud.Result.get(client_id=analysis_id, object_id=object_id)
+        result = crud.Result.get(object_id=object_id)
+        result.touch()
 
     s3_response = await run_in_threadpool(
         _get_object_from_s3,

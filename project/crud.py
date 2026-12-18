@@ -1,8 +1,16 @@
+from datetime import datetime, timezone, timedelta
+from typing import ClassVar
+
 import peewee as pw
 import playhouse.shortcuts
 
 
 proxy = pw.DatabaseProxy()
+
+
+def utc_now():
+    """Current UTC time. Replaces the timezone info because it isn't kept by Postgres."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class BaseModel(pw.Model):
@@ -20,12 +28,20 @@ class Tag(BaseModel):
 
 
 class Result(BaseModel):
-    client_id = pw.CharField(null=False)
-    object_id = pw.UUIDField(null=False)
-    filename = pw.CharField(null=False)
+    stale_threshold: ClassVar[timedelta]
 
-    class Meta:
-        indexes = ((("client_id", "object_id"), True),)
+    client_id = pw.CharField(null=False)
+    object_id = pw.UUIDField(null=False, unique=True)
+    filename = pw.CharField(null=False)
+    created_at = pw.DateTimeField(null=False, default=utc_now)
+    last_accessed = pw.DateTimeField(null=False, default=utc_now)
+
+    def touch(self):
+        """Updates the last accessed time if the result is stale."""
+        now = utc_now()
+        if self.last_accessed < now - self.stale_threshold:
+            self.last_accessed = now
+            self.save(only=[type(self).last_accessed])
 
 
 class TaggedResult(BaseModel):

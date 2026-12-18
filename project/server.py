@@ -4,6 +4,7 @@ import ssl
 import uuid
 import time
 from typing import Annotated
+from datetime import timedelta
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from flame_hub import CoreClient, StorageClient, HubAPIError
@@ -20,7 +21,7 @@ from opendp.mod import enable_features
 
 from project import crypto
 from project.config import CryptoProvider, Settings
-from project.crud import proxy as db_proxy
+from project.crud import proxy as db_proxy, Result
 from project.jwks import JWKSCache
 from project.models import AppState
 from project.routers import final, intermediate, local
@@ -169,6 +170,9 @@ async def lifespan(app: FastAPI):
             keepalives_count=s.postgres.keepalives_count,
         )
         stack.callback(postgres.close_all)
+
+        # Set the timedelta here so it can be used by Result.touch().
+        Result.stale_threshold = timedelta(hours=s.postgres.stale_threshold)
 
         init_db(postgres)
         logger.info("Connected to database at port %s to store tags and results.", s.postgres.port)
