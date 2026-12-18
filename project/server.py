@@ -192,7 +192,7 @@ async def lifespan(app: FastAPI):
 
         # Enable OpenDP features.
         enable_features("contrib", "idealized-numerics")
-        logger.info("Enabled OpenDP's 'floating-point' and 'contrib' features.")
+        logger.info("Enabled OpenDP's 'idealized-numerics' and 'contrib' features.")
 
         yield
     finally:
