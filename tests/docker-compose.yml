@@ -45,9 +45,8 @@ services:
       POSTGRES__PASSWORD: s3cr3t_p4ssw0rd
       POSTGRES__DB: flame
       # These env vars aren't actually needed but need to be defined since they have no default.
-      HUB__AUTH__FLOW: password
-      HUB__AUTH__USERNAME: admin
-      HUB__AUTH__PASSWORD: start123
+      HUB__AUTH__ID: test-id
+      HUB__AUTH__SECRET: s3cr3t_p4ssw0rd
       S3__ENDPOINT: seaweedfs:8333
       S3__ACCESS_KEY: admin
       S3__SECRET_KEY: s3cr3t_p4ssw0rd
