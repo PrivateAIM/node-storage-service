@@ -1,5 +1,6 @@
 import logging
 import re
+
 from urllib3.response import HTTPResponse
 import uuid
 from typing import Annotated
@@ -15,6 +16,7 @@ from pydantic import BaseModel, HttpUrl, Field
 from starlette import status
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
+from psycopg2 import DatabaseError
 
 from project import crud
 from project.config import Settings
@@ -413,9 +415,14 @@ async def retrieve_intermediate_result_from_local(
         analysis_id=analysis_id,
     )
 
-    with db_session(db):
-        result = crud.Result.get(object_id=object_id)
-        result.touch()
+    try:
+        with db_session(db):
+            result = crud.Result.get(object_id=object_id)
+            result.touch()
+    except (pw.PeeweeException, DatabaseError) as e:
+        s3_response.close()
+        s3_response.release_conn()
+        raise e
 
     # Manually iterate the response here to properly close the response because StreamingResponse does not do it
     # automatically.
