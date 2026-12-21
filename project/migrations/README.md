@@ -6,7 +6,7 @@ There are quality of life scripts to quickly create and execute migrations for t
 After database models in `crud.py` were changed, a new migration with the name `migration_name` needs to be created.
 
 ```shell
-python ./projects/migrations/scripts/create_migration.py <migration_name>
+python ./project/migrations/scripts/create_migration.py <migration_name>
 ```
 
 If you want to apply migrations to a database, use the following command.
