@@ -500,7 +500,7 @@ async def upload_local_file(
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
     with db_session(db):
-        result = crud.Result.get(object_id=object_id)
+        result = crud.Result.get(object_id=object_id, project_id=project_id)
         result.touch()
 
     s3_response = await run_in_threadpool(
