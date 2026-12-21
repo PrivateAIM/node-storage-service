@@ -50,6 +50,14 @@ def migrate(migrator: Migrator, database: pw.Database, *, fake=False):
         last_accessed=pw.DateTimeField(null=False, default=utc_now),
     )
 
+    # Permanently deletes duplicates, keeping an arbitrary row of each
+    migrator.sql("""
+        DELETE FROM result a
+        USING result b
+        WHERE a.object_id = b.object_id
+        AND a.ctid < b.ctid
+    """)
+
     migrator.change_fields("result", object_id=pw.UUIDField(unique=True))
 
     migrator.drop_index("result", "client_id", "object_id")
