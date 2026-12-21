@@ -158,6 +158,9 @@ async def submit_intermediate_result_to_local(
     object_id = uuid.uuid4()
     object_name = f"local/{project_id}/{object_id}"
 
+    if tag is not None and not is_valid_tag(tag):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
+
     create_result(object_id=object_id, analysis_id=analysis_id, project_id=project_id, db=db, filename=file.filename)
 
     if tag is not None:
