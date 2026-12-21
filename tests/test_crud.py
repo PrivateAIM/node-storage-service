@@ -10,6 +10,9 @@ from tests.common.helpers import next_random_bytes, eventually, next_random_stri
 from tests.common.rest import wrap_bytes_for_request
 
 
+pytestmark = pytest.mark.live
+
+
 def _get_local_file_last_access(postgres, object_id):
     with postgres.atomic():
         result = Result.get(object_id=object_id)
