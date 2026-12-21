@@ -61,6 +61,15 @@ def create_result(
         )
 
 
+def touch_result(object_id: uuid.UUID | str) -> crud.Result | None:
+    result = crud.Result.get_or_none(object_id=object_id)
+    # Result can be None for local files that exist in S3, but not in the database for legacy reasons.
+    if result is not None:
+        result.touch()
+
+    return result
+
+
 def tag_object(
     tag: str,
     db: pw.PostgresqlDatabase,
@@ -71,7 +80,7 @@ def tag_object(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
 
     with db_session(db):
-        result = crud.Result.get(object_id=object_id)
+        result, _ = crud.Result.get_or_create(object_id=object_id)  # get or create for legacy reasons
         tag, _ = crud.Tag.get_or_create(tag_name=tag, project_id=project_id)
         crud.TaggedResult.get_or_create(tag=tag, result=result)
 
@@ -417,8 +426,7 @@ async def retrieve_intermediate_result_from_local(
 
     try:
         with db_session(db):
-            result = crud.Result.get(object_id=object_id)
-            result.touch()
+            touch_result(object_id)
     except (pw.PeeweeException, DatabaseError) as e:
         s3_response.close()
         s3_response.release_conn()
@@ -507,8 +515,7 @@ async def upload_local_file(
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
     with db_session(db):
-        result = crud.Result.get(object_id=object_id, project_id=project_id)
-        result.touch()
+        result = touch_result(object_id)
 
     s3_response = await run_in_threadpool(
         _get_object_from_s3,
@@ -522,7 +529,7 @@ async def upload_local_file(
     try:
         file = UploadFile(
             file=s3_response,
-            filename=result.filename,
+            filename=result.filename if result is not None else str(object_id),  # legacy condition
             headers=s3_response.headers,
         )
 
