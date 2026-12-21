@@ -114,7 +114,7 @@ def cleanup_job(minio: Minio, postgres: PooledPostgresqlDatabase, ttl: timedelta
             return
 
         try:
-            logger.info("Running cleanup...")
+            logger.debug("Running cleanup...")
             cutoff = utc_now() - ttl
 
             deleted_rows = [
@@ -134,7 +134,7 @@ def cleanup_job(minio: Minio, postgres: PooledPostgresqlDatabase, ttl: timedelta
             for error in errors:
                 logger.error("Failed to delete %s: %s", error.name, error.message)
 
-            logger.info("Successfully deleted %s local files", len(deleted_rows) - len(errors))
+            logger.debug("Successfully deleted %s local files", len(deleted_rows) - len(errors))
         finally:
             postgres.execute_sql("SELECT pg_advisory_unlock(%s)", (_CLEANUP_LOCK_ID,))
 
