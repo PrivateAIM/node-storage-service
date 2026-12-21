@@ -1,9 +1,12 @@
+from datetime import datetime, timezone
 from pathlib import Path
 import typing as t
+from contextlib import contextmanager
 
 from flame_hub import CoreClient
 from flame_hub.auth import StaticAuth
 from flame_hub.models import AnalysisBucket, StorageCapabilityTokenRequest, StorageCapability
+from playhouse.pool import PooledPostgresqlDatabase
 
 from project.models import PyProject
 
@@ -46,3 +49,14 @@ def get_storage_cap_auth(
     )
 
     return StaticAuth(access_token=token.token)
+
+
+def utc_now():
+    """Current UTC time. Replaces the timezone info because it isn't kept by Postgres."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@contextmanager
+def db_session(db: PooledPostgresqlDatabase):
+    with db.connection_context(), db.atomic():
+        yield

@@ -1,5 +1,6 @@
+import asyncio
 import logging.config
-from contextlib import asynccontextmanager, ExitStack
+from contextlib import asynccontextmanager, ExitStack, suppress
 import ssl
 import uuid
 import time
@@ -12,6 +13,7 @@ from flame_hub.auth import ClientAuth
 from fastapi import FastAPI, Request, HTTPException, Depends
 import httpx2 as httpx
 from minio import Minio, S3Error
+from minio.deleteobjects import DeleteObject
 import peewee as pw
 from psycopg2 import DatabaseError
 from playhouse.pool import PooledPostgresqlDatabase
@@ -19,7 +21,7 @@ from starlette import status
 import truststore
 from opendp.mod import enable_features
 
-from project import crypto
+from project import crypto, crud
 from project.config import CryptoProvider, Settings
 from project.crud import proxy as db_proxy, Result
 from project.jwks import JWKSCache
@@ -28,9 +30,14 @@ from project.routers import final, intermediate, local
 from project.version import __version__
 from project.utils import load_pyproject, load_readme
 from project.dependencies import get_start_time
+from project.utils import utc_now
+
+
+_CLEANUP_LOCK_ID = 1337
 
 
 _app: FastAPI | None = None
+logger = logging.getLogger(__name__)
 
 
 def init_db(db: PooledPostgresqlDatabase | pw.PostgresqlDatabase) -> None:
@@ -98,10 +105,53 @@ def _get_node_id(s: Settings, core_client: CoreClient) -> uuid.UUID:
     return nodes[0].id
 
 
+def cleanup_job(minio: Minio, postgres: PooledPostgresqlDatabase, ttl: timedelta, bucket: str) -> None:
+    with postgres.connection_context():
+        acquired = postgres.execute_sql("SELECT pg_try_advisory_lock(%s)", (_CLEANUP_LOCK_ID,)).fetchone()[0]
+
+        if not acquired:
+            logger.debug("Cleanup already running in another worker, skipping...")
+            return
+
+        try:
+            logger.info("Running cleanup...")
+            cutoff = utc_now() - ttl
+
+            deleted_rows = [
+                (r.object_id, r.project_id)
+                for r in crud.Result.delete()
+                .where(crud.Result.last_accessed < cutoff)
+                .returning(crud.Result.object_id, crud.Result.project_id)
+            ]
+
+            errors = list(
+                minio.remove_objects(
+                    bucket_name=bucket,
+                    delete_object_list=[DeleteObject(f"local/{r[1]}/{r[0]}") for r in deleted_rows],
+                )
+            )
+
+            for error in errors:
+                logger.error("Failed to delete %s: %s", error.name, error.message)
+
+            logger.info("Successfully deleted %s local files", len(deleted_rows) - len(errors))
+        finally:
+            postgres.execute_sql("SELECT pg_advisory_unlock(%s)", (_CLEANUP_LOCK_ID,))
+
+
+async def cleanup_loop(interval: int, *args, **kwargs) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(cleanup_job, *args, **kwargs)
+        except Exception:
+            logger.exception("Cleanup failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger = logging.getLogger(__name__)
     stack = ExitStack()
+    cleanup_task = None
 
     try:
         s = Settings()
@@ -194,8 +244,26 @@ async def lifespan(app: FastAPI):
         enable_features("contrib", "idealized-numerics")
         logger.info("Enabled OpenDP's 'idealized-numerics' and 'contrib' features.")
 
+        # Start the cleanup loop.
+        interval = s.cleanup_interval * 3_600  # Cleanup interval in seconds.
+        cleanup_task = asyncio.create_task(
+            cleanup_loop(
+                interval=interval,
+                minio=minio,
+                postgres=postgres,
+                ttl=timedelta(days=s.s3.TTL),
+                bucket=s.s3.bucket,
+            )
+        )
+
         yield
     finally:
+        # Cancel the cleanup task.
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
+
         # Close all clients that were already registered.
         stack.close()
         logger.info("Successfully closed all database and client connections.")

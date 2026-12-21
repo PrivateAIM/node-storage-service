@@ -1,16 +1,13 @@
-from datetime import datetime, timezone, timedelta
+from datetime import timedelta
 from typing import ClassVar
 
 import peewee as pw
 import playhouse.shortcuts
 
+from project.utils import utc_now
+
 
 proxy = pw.DatabaseProxy()
-
-
-def utc_now():
-    """Current UTC time. Replaces the timezone info because it isn't kept by Postgres."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class BaseModel(pw.Model):
@@ -32,6 +29,7 @@ class Result(BaseModel):
 
     client_id = pw.CharField(null=False)
     object_id = pw.UUIDField(null=False, unique=True)
+    project_id = pw.CharField(null=False)
     filename = pw.CharField(null=False)
     created_at = pw.DateTimeField(null=False, default=utc_now)
     last_accessed = pw.DateTimeField(null=False, default=utc_now)

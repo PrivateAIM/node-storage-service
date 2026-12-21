@@ -20,6 +20,7 @@ class S3Connection(FrozenBaseModel):
 
 class S3BucketConfig(S3Connection):
     bucket: str
+    TTL: int = 7
 
 
 class OIDCConfig(FrozenBaseModel):
@@ -85,6 +86,7 @@ class Settings(BaseSettings):
     proxy: Annotated[ProxyConfig, Field(default_factory=ProxyConfig)]
     extra_ca_certs: Path | None = None
     hub_adapter_client_id: str = "hub-adapter"
+    cleanup_interval: int = 2
 
     model_config = SettingsConfigDict(
         frozen=True,

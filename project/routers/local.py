@@ -31,6 +31,7 @@ from project.dependencies import (
     client_is_hub_adapter,
 )
 from project.routers.intermediate import IntermediateUploadResponse, submit_intermediate_result_to_hub
+from project.utils import db_session
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -45,13 +46,15 @@ def is_valid_tag(tag: str) -> bool:
 def create_result(
     object_id: uuid.UUID | str,
     analysis_id: str,
+    project_id: str,
     db: pw.PostgresqlDatabase,
     filename: str | None = None,
 ):
-    with db.atomic():
+    with db_session(db):
         crud.Result.create(
             client_id=analysis_id,  # the `client_id` column holds the analysis id
             object_id=object_id,
+            project_id=project_id,
             filename=filename or str(object_id),
         )
 
@@ -65,7 +68,7 @@ def tag_object(
     if not is_valid_tag(tag):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
 
-    with db.atomic():
+    with db_session(db):
         result = crud.Result.get(object_id=object_id)
         tag, _ = crud.Tag.get_or_create(tag_name=tag, project_id=project_id)
         crud.TaggedResult.get_or_create(tag=tag, result=result)
@@ -155,7 +158,7 @@ async def submit_intermediate_result_to_local(
     object_id = uuid.uuid4()
     object_name = f"local/{project_id}/{object_id}"
 
-    create_result(object_id=object_id, analysis_id=analysis_id, db=db, filename=file.filename)
+    create_result(object_id=object_id, analysis_id=analysis_id, project_id=project_id, db=db, filename=file.filename)
 
     if tag is not None:
         tag_object(tag=tag, db=db, project_id=project_id, object_id=object_id)
@@ -226,7 +229,7 @@ async def delete_local_results(
         project_id=project_id,
     )
 
-    with db.atomic():
+    with db_session(db):
         crud.Result.delete().where(crud.Result.object_id.in_(deleted_object_ids)).execute()
         crud.Tag.delete().where(crud.Tag.project_id == project_id).execute()
 
@@ -283,7 +286,7 @@ async def get_project_tags(
 ):
     """Get a list of tags assigned to the project for an analysis.
     Returns a 200 on success."""
-    with db.atomic():
+    with db_session(db):
         db_tags = crud.Tag.select().where(crud.Tag.project_id == project_id)
 
     return LocalTagListResponse(
@@ -356,7 +359,7 @@ async def get_results_by_project_tag(
 ):
     """Get a list of files assigned to a tag.
     Returns a 200 on success."""
-    with db.atomic():
+    with db_session(db):
         db_tagged_results = (
             crud.Result.select()
             .join(crud.TaggedResult)
@@ -364,8 +367,8 @@ async def get_results_by_project_tag(
             .where((crud.Tag.project_id == project_id) & (crud.Tag.tag_name == tag_name))
         )
 
-    for result in db_tagged_results:
-        result.touch()
+        for result in db_tagged_results:
+            result.touch()
 
     return LocalTaggedResultListResponse(
         results=[
@@ -407,7 +410,7 @@ async def retrieve_intermediate_result_from_local(
         analysis_id=analysis_id,
     )
 
-    with db.atomic():
+    with db_session(db):
         result = crud.Result.get(object_id=object_id)
         result.touch()
 
@@ -465,7 +468,7 @@ async def delete_local_result(
     else:
         s3.remove_object(settings.s3.bucket, f"local/{project_id}/{object_id}")
 
-    with db.atomic():
+    with db_session(db):
         crud.Result.delete().where(crud.Result.object_id == object_id).execute()
 
 
@@ -493,7 +496,7 @@ async def upload_local_file(
     """Upload a local file directly to the FLAME Hub so that the requesting service does not have to load the file in
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
-    with db.atomic():
+    with db_session(db):
         result = crud.Result.get(object_id=object_id)
         result.touch()
 
