@@ -13,7 +13,6 @@ from flame_hub.auth import ClientAuth
 from fastapi import FastAPI, Request, HTTPException, Depends
 import httpx2 as httpx
 from minio import Minio, S3Error
-from minio.deleteobjects import DeleteObject
 import peewee as pw
 from psycopg2 import DatabaseError
 from playhouse.pool import PooledPostgresqlDatabase
@@ -117,24 +116,30 @@ def cleanup_job(minio: Minio, postgres: PooledPostgresqlDatabase, ttl: timedelta
             logger.debug("Running cleanup...")
             cutoff = utc_now() - ttl
 
-            deleted_rows = [
-                (r.object_id, r.project_id)
-                for r in crud.Result.delete()
-                .where(crud.Result.last_accessed < cutoff)
-                .returning(crud.Result.object_id, crud.Result.project_id)
-            ]
-
-            errors = list(
-                minio.remove_objects(
-                    bucket_name=bucket,
-                    delete_object_list=[DeleteObject(f"local/{r[1]}/{r[0]}") for r in deleted_rows],
+            results_to_delete = list(
+                crud.Result.select(crud.Result.object_id, crud.Result.project_id).where(
+                    crud.Result.last_accessed < cutoff
                 )
             )
 
-            for error in errors:
-                logger.error("Failed to delete %s: %s", error.name, error.message)
+            successful, not_successful = [], []
+            for result in results_to_delete:
+                try:
+                    minio.remove_object(bucket_name=bucket, object_name=f"local/{result.project_id}/{result.object_id}")
+                except S3Error:
+                    not_successful.append(result.object_id)
+                    logger.exception("Failed to remove local file %s", result.object_id)
+                else:
+                    successful.append(result.object_id)
 
-            logger.debug("Successfully deleted %s local files", len(deleted_rows) - len(errors))
+            crud.Result.delete().where(crud.Result.object_id.in_(successful)).execute()
+
+            logger.debug(
+                "Tried to delete %s local files: %s successful, %s not successful",
+                len(results_to_delete),
+                len(successful),
+                len(not_successful),
+            )
         finally:
             postgres.execute_sql("SELECT pg_advisory_unlock(%s)", (_CLEANUP_LOCK_ID,))
 
