@@ -25,6 +25,7 @@ from tests.common.helpers import (
     temporarily_change_dependency,
     get_analysis_client_id,
     next_uuid,
+    next_random_string,
 )
 from tests.common.rest import wrap_bytes_for_request, detail_of
 from tests.common.env import hub_adapter_client_id
@@ -60,10 +61,10 @@ def test_200_submit_receive_from_local(
 
     assert r.status_code == status.HTTP_200_OK
 
-    # Check that there is exactly one new object inside the S3 bucket, but no new database entries since the result
-    # is untagged.
+    # Check that there is exactly one new object inside the S3 bucket and one new result in the database, but no new
+    # tags or tagged results.
     assert len(list(s3.list_objects(s3_bucket, prefix=f"local/{project_id}/", recursive=True))) == n_objects + 1
-    assert _db_snapshot(postgres) == before_snapshot
+    assert _db_snapshot(postgres) == (before_snapshot[0] + 1, before_snapshot[1], before_snapshot[2])
 
     model = LocalUploadResponse(**r.json())
     r = test_client.get(
@@ -164,7 +165,7 @@ def test_403_delete_results(test_client, project_id, s3, postgres):
     assert _db_snapshot(postgres) == before_snapshot
 
 
-def test_200_delete_results(test_client, core_client_pwd_auth, rng, s3, postgres):
+def test_200_delete_results(test_client, core_client_pwd_auth, rng, s3, s3_bucket, postgres):
     core_client = core_client_pwd_auth
     project = core_client.create_project(name=next_prefixed_name())
     analysis = core_client.create_analysis(project_id=project.id, name=next_prefixed_name())
@@ -194,16 +195,15 @@ def test_200_delete_results(test_client, core_client_pwd_auth, rng, s3, postgres
 
     assert r.status_code == status.HTTP_200_OK
 
-    bucket = os.environ.get("S3__BUCKET", "flame")
-    assert len(list(s3.list_objects(bucket, prefix=f"local/{project.id}/", recursive=True))) == 0
+    assert len(list(s3.list_objects(s3_bucket, prefix=f"local/{project.id}/", recursive=True))) == 0
 
     with pytest.raises(S3Error) as e:
-        s3.get_object(bucket, f"local/{project.id}/")
+        s3.get_object(s3_bucket, f"local/{project.id}/")
 
     assert "The specified key does not exist." in str(e.value)
 
-    # Untagged results should not create any entries inside the postgres result database.
-    assert _db_snapshot(postgres) == before_snapshot
+    # Untagged results should only create a result and no other rows in the database.
+    assert _db_snapshot(postgres) == (before_snapshot[0] - 1, before_snapshot[1], before_snapshot[2])
 
 
 @pytest.mark.parametrize("blob", [random.Random().randbytes(16), random.Random().randbytes(128)])
@@ -217,13 +217,15 @@ def test_200_upload_local_file(
     this_node,
     remote_node_and_private_key,
 ):
+    filename = f"{next_random_string()}.bin"
+
     r = test_client.put(
         "/local",
         auth=BearerAuth(issue_client_access_token(analysis_client_id)),
-        files=wrap_bytes_for_request(blob),
+        files=wrap_bytes_for_request(blob, file_name=filename),
     )
 
-    assert r.status_code == status.HTTP_200_OK
+    assert r.status_code == status.HTTP_200_OK, r.text
 
     model = LocalUploadResponse(**r.json())
 
@@ -237,11 +239,11 @@ def test_200_upload_local_file(
         },
     )
 
-    assert r.status_code == status.HTTP_200_OK
+    assert r.status_code == status.HTTP_200_OK, r.text
 
     file = get_bucket_file(core_client, storage_client, analysis_id, AnalysisBucketType.TEMP)
 
-    assert file.path == str(model.object_id)
+    assert file.path == filename
 
     model = IntermediateUploadResponse(**r.json())
 
@@ -308,13 +310,13 @@ def test_200_get_project_metadata(test_client, rng, project_id, analysis_client_
         "/local",
         auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
         params={
-            "project_id": project_id,
+            "project_ids": project_id,
         },
     )
 
     assert r.status_code == status.HTTP_200_OK, r.text
 
-    model = ProjectMetadata(**r.json())
+    model = ProjectMetadata(**list(r.json().values())[0])
 
     assert model.total_size != 0
     assert model.files_count != 0
@@ -322,18 +324,83 @@ def test_200_get_project_metadata(test_client, rng, project_id, analysis_client_
     assert model.files_count == files_count
 
 
+def test_200_get_project_metadata_for_all_projects(test_client, project_id_factory, core_client, rng, s3, s3_bucket):
+    project_id1, project_id2 = str(project_id_factory()), str(project_id_factory())
+
+    assert project_id1 != project_id2
+
+    analysis_id1 = str(core_client.create_analysis(project_id=project_id1).id)
+    analysis_id2 = str(core_client.create_analysis(project_id=project_id2).id)
+
+    try:
+        analysis_client_id1 = get_analysis_client_id(core_client, analysis_id1)
+        analysis_client_id2 = get_analysis_client_id(core_client, analysis_id2)
+
+        files_count = random.randint(5, 15)
+        total_size1, total_size2 = 0, 0
+
+        for _ in range(files_count):
+            size = random.randint(16, 64)
+            blob = next_random_bytes(rng, n=size)
+            total_size1 += size
+            r = test_client.put(
+                "/local",
+                auth=BearerAuth(issue_client_access_token(analysis_client_id1)),
+                files=wrap_bytes_for_request(blob),
+            )
+
+            assert r.status_code == status.HTTP_200_OK
+
+        for _ in range(files_count):
+            size = random.randint(16, 64)
+            blob = next_random_bytes(rng, n=size)
+            total_size2 += size
+            r = test_client.put(
+                "/local",
+                auth=BearerAuth(issue_client_access_token(analysis_client_id2)),
+                files=wrap_bytes_for_request(blob),
+            )
+
+            assert r.status_code == status.HTTP_200_OK
+
+        r = test_client.get(
+            "/local",
+            auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
+        )
+
+        assert r.status_code == status.HTTP_200_OK, r.text
+
+        metadata = {project_id: ProjectMetadata(**d) for project_id, d in r.json().items()}
+
+        assert len(metadata) >= 2
+        assert project_id1 in metadata and project_id2 in metadata
+        assert metadata[project_id1].total_size == total_size1 and metadata[project_id1].files_count == files_count
+        assert metadata[project_id2].total_size == total_size2 and metadata[project_id2].files_count == files_count
+
+        project_ids = [
+            obj.object_name.removeprefix("local/").rstrip("/")
+            for obj in s3.list_objects(bucket_name=s3_bucket, prefix="local/", recursive=False)
+            if obj.is_dir
+        ]
+
+        assert set(project_ids) == set(metadata.keys())
+    finally:
+        core_client.delete_analysis(analysis_id1)
+        core_client.delete_analysis(analysis_id2)
+
+
 def test_200_get_project_metadata_for_non_existent_project(test_client):
     r = test_client.get(
         "/local",
         auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
         params={
-            "project_id": next_uuid(),
+            "project_ids": next_uuid(),
         },
     )
 
     assert r.status_code == status.HTTP_200_OK, r.text
 
-    model = ProjectMetadata(**r.json())
+    model = ProjectMetadata(**list(r.json().values())[0])
 
     assert model.total_size == 0
     assert model.files_count == 0
@@ -346,7 +413,7 @@ def test_403_get_project_metadata(test_client):
         "/local",
         auth=BearerAuth(issue_client_access_token(client_id)),
         params={
-            "project_id": next_uuid(),
+            "project_ids": next_uuid(),
         },
     )
 
