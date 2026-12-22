@@ -310,13 +310,13 @@ def test_200_get_project_metadata(test_client, rng, project_id, analysis_client_
         "/local",
         auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
         params={
-            "project_id": project_id,
+            "project_ids": project_id,
         },
     )
 
     assert r.status_code == status.HTTP_200_OK, r.text
 
-    model = ProjectMetadata(**r.json())
+    model = ProjectMetadata(**list(r.json().values())[0])
 
     assert model.total_size != 0
     assert model.files_count != 0
@@ -324,18 +324,83 @@ def test_200_get_project_metadata(test_client, rng, project_id, analysis_client_
     assert model.files_count == files_count
 
 
+def test_200_get_project_metadata_for_all_projects(test_client, project_id_factory, core_client, rng, s3, s3_bucket):
+    project_id1, project_id2 = str(project_id_factory()), str(project_id_factory())
+
+    assert project_id1 != project_id2
+
+    analysis_id1 = str(core_client.create_analysis(project_id=project_id1).id)
+    analysis_id2 = str(core_client.create_analysis(project_id=project_id2).id)
+
+    try:
+        analysis_client_id1 = get_analysis_client_id(core_client, analysis_id1)
+        analysis_client_id2 = get_analysis_client_id(core_client, analysis_id2)
+
+        files_count = random.randint(5, 15)
+        total_size1, total_size2 = 0, 0
+
+        for _ in range(files_count):
+            size = random.randint(16, 64)
+            blob = next_random_bytes(rng, n=size)
+            total_size1 += size
+            r = test_client.put(
+                "/local",
+                auth=BearerAuth(issue_client_access_token(analysis_client_id1)),
+                files=wrap_bytes_for_request(blob),
+            )
+
+            assert r.status_code == status.HTTP_200_OK
+
+        for _ in range(files_count):
+            size = random.randint(16, 64)
+            blob = next_random_bytes(rng, n=size)
+            total_size2 += size
+            r = test_client.put(
+                "/local",
+                auth=BearerAuth(issue_client_access_token(analysis_client_id2)),
+                files=wrap_bytes_for_request(blob),
+            )
+
+            assert r.status_code == status.HTTP_200_OK
+
+        r = test_client.get(
+            "/local",
+            auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
+        )
+
+        assert r.status_code == status.HTTP_200_OK, r.text
+
+        metadata = {project_id: ProjectMetadata(**d) for project_id, d in r.json().items()}
+
+        assert len(metadata) >= 2
+        assert project_id1 in metadata and project_id2 in metadata
+        assert metadata[project_id1].total_size == total_size1 and metadata[project_id1].files_count == files_count
+        assert metadata[project_id2].total_size == total_size2 and metadata[project_id2].files_count == files_count
+
+        project_ids = [
+            obj.object_name.removeprefix("local/").rstrip("/")
+            for obj in s3.list_objects(bucket_name=s3_bucket, prefix="local/", recursive=False)
+            if obj.is_dir
+        ]
+
+        assert set(project_ids) == set(metadata.keys())
+    finally:
+        core_client.delete_analysis(analysis_id1)
+        core_client.delete_analysis(analysis_id2)
+
+
 def test_200_get_project_metadata_for_non_existent_project(test_client):
     r = test_client.get(
         "/local",
         auth=BearerAuth(issue_client_access_token(hub_adapter_client_id())),
         params={
-            "project_id": next_uuid(),
+            "project_ids": next_uuid(),
         },
     )
 
     assert r.status_code == status.HTTP_200_OK, r.text
 
-    model = ProjectMetadata(**r.json())
+    model = ProjectMetadata(**list(r.json().values())[0])
 
     assert model.total_size == 0
     assert model.files_count == 0
@@ -348,7 +413,7 @@ def test_403_get_project_metadata(test_client):
         "/local",
         auth=BearerAuth(issue_client_access_token(client_id)),
         params={
-            "project_id": next_uuid(),
+            "project_ids": next_uuid(),
         },
     )
 

@@ -8,7 +8,7 @@ from typing import Annotated
 import flame_hub
 import peewee as pw
 from playhouse.pool import PooledPostgresqlDatabase
-from fastapi import Depends, UploadFile, APIRouter, HTTPException, File, Form
+from fastapi import Depends, UploadFile, APIRouter, HTTPException, File, Form, Query
 from fastapi.concurrency import run_in_threadpool
 from cryptography.hazmat.primitives.asymmetric import ec
 from minio import Minio, S3Error
@@ -248,18 +248,23 @@ async def delete_local_results(
         crud.Tag.delete().where(crud.Tag.project_id == project_id).execute()
 
 
-def _get_project_metadata(
-    project_id: str,
+def _get_projects_metadata(
+    project_ids: list[str],
     s3: Minio,
     settings: Settings,
-) -> tuple[int, int]:
-    total_size, count = 0, 0
+) -> dict[str, ProjectMetadata]:
+    metadata = {}
 
-    for obj in s3.list_objects(settings.s3.bucket, prefix=f"local/{project_id}/", recursive=True):
-        total_size += obj.size
-        count += 1
+    for project_id in project_ids:
+        total_size, count = 0, 0
 
-    return total_size, count
+        for obj in s3.list_objects(settings.s3.bucket, prefix=f"local/{project_id}/", recursive=True):
+            total_size += obj.size
+            count += 1
+
+        metadata[project_id] = ProjectMetadata(total_size=total_size, files_count=count)
+
+    return metadata
 
 
 @router.get(
@@ -267,23 +272,28 @@ def _get_project_metadata(
     summary="Get metadata for the specified project.",
     operation_id="getProjectMetadata",
     name="local.get",
-    response_model=ProjectMetadata,
+    response_model=dict[str, ProjectMetadata],
     dependencies=[Depends(client_is_hub_adapter)],
 )
 async def get_project_metadata(
-    project_id: str,
     s3: Annotated[Minio, Depends(get_local_s3)],
     settings: Annotated[Settings, Depends(get_settings)],
+    project_ids: Annotated[list[str] | None, Query()] = None,
 ):
-    """Returns metadata for the specified project like the total size or count of all files related to that project."""
-    total_size, count = await run_in_threadpool(
-        _get_project_metadata,
-        project_id=project_id,
+    """Returns metadata for the specified projects like the total size or count of all files related to that project."""
+    if project_ids is None:
+        project_ids = [
+            obj.object_name.removeprefix("local/").rstrip("/")
+            for obj in s3.list_objects(bucket_name=settings.s3.bucket, prefix="local/", recursive=False)
+            if obj.is_dir
+        ]
+
+    return await run_in_threadpool(
+        _get_projects_metadata,
+        project_ids=project_ids,
         s3=s3,
         settings=settings,
     )
-
-    return ProjectMetadata(total_size=total_size, files_count=count)
 
 
 @router.get(
