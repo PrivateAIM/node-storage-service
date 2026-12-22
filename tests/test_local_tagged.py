@@ -238,28 +238,39 @@ def test_200_delete_tagged_results(test_client, core_client_pwd_auth, rng, s3, p
         assert len(crud.Tag.select().where(crud.Tag.project_id == project.id)) == 0
 
 
-def test_tag_existing_object(test_client, s3_object, project_id, analysis_id, analysis_client_id, postgres):
-    object_id = s3_object.object_name.split("/")[-1]
+def test_tag_existing_object(test_client, s3_object, project_id, analysis_id, analysis_client_id, postgres, rng):
     filename = next_random_string()
     tag_name = next_random_string(charset=string.ascii_lowercase)
+    blob = next_random_bytes(rng)
+
+    r = test_client.put(
+        "/local",
+        auth=BearerAuth(issue_client_access_token(analysis_client_id)),
+        files=wrap_bytes_for_request(blob, file_name=filename),
+    )
+
+    assert r.status_code == status.HTTP_200_OK
+
+    model = LocalUploadResponse(**r.json())
 
     r = test_client.post(
         "/local/tags",
         auth=BearerAuth(issue_client_access_token(analysis_client_id)),
-        params={"tag_name": tag_name, "object_id": object_id, "filename": filename},
+        params={"tag_name": tag_name, "object_id": model.object_id},
     )
 
     assert r.status_code == status.HTTP_200_OK
+
     with postgres.atomic():
         results = crud.Result.select().where(
-            (crud.Result.object_id == object_id) & (crud.Result.client_id == analysis_id)
+            (crud.Result.object_id == model.object_id) & (crud.Result.client_id == analysis_id)
         )
         assert len(results) == 1
         assert results[0].filename == filename
         tags = crud.Tag.select().where((crud.Tag.project_id == project_id) & (crud.Tag.tag_name == tag_name))
         assert len(tags) == 1
 
-        # For the next test.
+        # For the next step.
         n_results = crud.Result.select().count()
         n_tags = crud.Tag.select().count()
         n_tagged_results = crud.TaggedResult.select().count()
@@ -268,29 +279,15 @@ def test_tag_existing_object(test_client, s3_object, project_id, analysis_id, an
     r = test_client.post(
         "/local/tags",
         auth=BearerAuth(issue_client_access_token(analysis_client_id)),
-        params={"tag_name": tag_name, "object_id": object_id, "filename": filename},
+        params={"tag_name": tag_name, "object_id": model.object_id},
     )
 
     assert r.status_code == status.HTTP_200_OK
+
     with postgres.atomic():
         assert n_results == crud.Result.select().count()
         assert n_tags == crud.Tag.select().count()
         assert n_tagged_results == crud.TaggedResult.select().count()
-
-    # There is already an entry with object_id and analysis_id, but with a different filename. Since this produces a
-    # database integrity error, a bad request should be returned.
-    new_filename = next_random_string()
-    r = test_client.post(
-        "/local/tags",
-        auth=BearerAuth(issue_client_access_token(analysis_client_id)),
-        params={"tag_name": tag_name, "object_id": object_id, "filename": new_filename},
-    )
-
-    assert r.status_code == status.HTTP_400_BAD_REQUEST
-    assert detail_of(r) == (
-        f"The object ID {object_id} is already persisted for analysis {analysis_id}, but with a different filename "
-        f"than {new_filename}."
-    )
 
 
 def test_200_upload_local_file(
