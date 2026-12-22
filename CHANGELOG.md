@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.0](https://github.com/PrivateAIM/node-storage-service/compare/v1.5.0...v1.6.0) (2026-12-22)
+
+
+### Features
+
+* cleanup routine ([#259](https://github.com/PrivateAIM/node-storage-service/issues/259)) ([796884d](https://github.com/PrivateAIM/node-storage-service/commit/796884da2d049db1c7cf812ffe7660fa46bd1459))
+* let the project metadata endpoint accept multiple project ids and return metadata for all available projects if no project ids are specified ([d03df5b](https://github.com/PrivateAIM/node-storage-service/commit/d03df5b824bf26c720cbbdf4f531cd402ce6d019))
+
+
+### Documentation
+
+* update coverage badge ([6d48ca5](https://github.com/PrivateAIM/node-storage-service/commit/6d48ca55c66d4d8d48b94cc3260b30b1136404a1))
+
 ## [1.5.0](https://github.com/PrivateAIM/node-storage-service/compare/v1.4.0...v1.5.0) (2026-12-17)
 
 
