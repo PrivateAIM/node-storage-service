@@ -803,14 +803,14 @@ idna = ">=2.0.0"
 
 [[package]]
 name = "fastapi"
-version = "0.168.1"
+version = "0.168.2"
 description = "FastAPI framework, high performance, easy to learn, fast to code, ready for production"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "fastapi-0.168.1-py3-none-any.whl", hash = "sha256:8d1c9698383b146ec270dbe27d117371d899e0976f703e2b4c404eadc0308e3e"},
-    {file = "fastapi-0.168.1.tar.gz", hash = "sha256:d1fb01eb0cd91bb28f9363dd7b5f836e51d38df9d03361fe936d968354cb3d28"},
+    {file = "fastapi-0.168.2-py3-none-any.whl", hash = "sha256:da113b977022dc1deb07335aa10ff1cdd48d2f73a660d76fb85a4830cc5a8877"},
+    {file = "fastapi-0.168.2.tar.gz", hash = "sha256:dd88e50ac4a628d3a999bcd7ae8f466a222afb1934ec9fea9387dbe846abfe75"},
 ]
 
 [package.dependencies]
@@ -865,14 +865,14 @@ standard-no-fastapi-cloud-cli = ["uvicorn[standard] (>=0.15.0)"]
 
 [[package]]
 name = "fastapi-cloud-cli"
-version = "0.29.2"
+version = "0.29.3"
 description = "Deploy and manage FastAPI Cloud apps from the command line 🚀"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "fastapi_cloud_cli-0.29.2-py3-none-any.whl", hash = "sha256:4b60306832bc3dbdbacba1682f9f3ea586c9c8c8883d9160614ddd0a230be768"},
-    {file = "fastapi_cloud_cli-0.29.2.tar.gz", hash = "sha256:4d1faf158d7d6d04b9e8a8b1a8246216f10a9aa134499d52453bbd8d8ed71718"},
+    {file = "fastapi_cloud_cli-0.29.3-py3-none-any.whl", hash = "sha256:0e0f431db0a78a92412f821616eb84324cc1da06b1510292327523e8fe4a7c79"},
+    {file = "fastapi_cloud_cli-0.29.3.tar.gz", hash = "sha256:a956f171596aec080c40e89def822f11e066006fcf3ca72897c00654369f3df2"},
 ]
 
 [package.dependencies]
@@ -1891,19 +1891,19 @@ psycopg3 = ["psycopg[binary]"]
 
 [[package]]
 name = "peewee-migrate"
-version = "1.15.0"
+version = "2.5.0"
 description = "Support for migrations in Peewee ORM"
 optional = false
-python-versions = "<4,>=3.10"
+python-versions = "<4,>=3.11"
 groups = ["main"]
 files = [
-    {file = "peewee_migrate-1.15.0-py3-none-any.whl", hash = "sha256:c94a27f0c38b9746f2ef7814e40b90128ff921b8b1921fbffec57211f4c1abcc"},
-    {file = "peewee_migrate-1.15.0.tar.gz", hash = "sha256:0fd9fbc5cb2e6749d88b38c48c4ca24fb4a25368751b9c7a76cc1c78c767cf83"},
+    {file = "peewee_migrate-2.5.0-py3-none-any.whl", hash = "sha256:a0ccfa7fca9f24e5b58448a7236542adbd3717fbdea45c7c25579ff49b5ba539"},
+    {file = "peewee_migrate-2.5.0.tar.gz", hash = "sha256:aeefae38c24260bfb3497c69e88e0b8139141a8d9d0533f8bab27b07ddb0f246"},
 ]
 
 [package.dependencies]
 click = "*"
-peewee = "*"
+peewee = ">=4.4"
 
 [[package]]
 name = "platformdirs"
@@ -2432,14 +2432,14 @@ cli = ["click (>=5.0)"]
 
 [[package]]
 name = "python-multipart"
-version = "0.0.35"
+version = "0.0.36"
 description = "A streaming multipart parser for Python"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "python_multipart-0.0.35-py3-none-any.whl", hash = "sha256:1c111bf3bc0581c29af572ebc35a280f61b655d973c25e17711b2b220714c7fa"},
-    {file = "python_multipart-0.0.35.tar.gz", hash = "sha256:86f89438d8d34a063fb1cc39473cbfdc10795ac9abdfc6be5f45f7c9374f8730"},
+    {file = "python_multipart-0.0.36-py3-none-any.whl", hash = "sha256:e6d7a974551954caacf5ac128d33f7908a36c75e703eeb532a2a65184ed17e80"},
+    {file = "python_multipart-0.0.36.tar.gz", hash = "sha256:3468d7e9f2d72ccd7d649b99318df3253de0b4c67f2a6db83fd5f40a01d63dcd"},
 ]
 
 [[package]]
@@ -3547,4 +3547,4 @@ dev = ["pytest", "setuptools"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4"
-content-hash = "374fe361803071412ae88314e2c289199b2ad628ef882f1be20ae79a1b821cbf"
+content-hash = "61eae3da055a129d1d2d7b84b2e12b79c973b2f9e4678c92986ad9090a1e9ecb"

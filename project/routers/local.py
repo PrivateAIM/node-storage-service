@@ -1,5 +1,6 @@
 import logging
 import re
+
 from urllib3.response import HTTPResponse
 import uuid
 from typing import Annotated
@@ -15,6 +16,7 @@ from pydantic import BaseModel, HttpUrl, Field
 from starlette import status
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
+from psycopg2 import DatabaseError
 
 from project import crud
 from project.config import Settings
@@ -31,6 +33,7 @@ from project.dependencies import (
     client_is_hub_adapter,
 )
 from project.routers.intermediate import IntermediateUploadResponse, submit_intermediate_result_to_hub
+from project.utils import db_session
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -42,33 +45,48 @@ def is_valid_tag(tag: str) -> bool:
     return _TAG_PATTERN.fullmatch(tag) is not None
 
 
+def create_result(
+    object_id: uuid.UUID | str,
+    analysis_id: str,
+    project_id: str,
+    db: pw.PostgresqlDatabase,
+    filename: str | None = None,
+):
+    with db_session(db):
+        crud.Result.create(
+            client_id=analysis_id,  # the `client_id` column holds the analysis id
+            object_id=object_id,
+            project_id=project_id,
+            filename=filename or str(object_id),
+        )
+
+
+def touch_result(object_id: uuid.UUID | str) -> crud.Result | None:
+    result = crud.Result.get_or_none(object_id=object_id)
+    # Result can be None for local files that exist in S3, but not in the database for legacy reasons.
+    if result is not None:
+        result.touch()
+
+    return result
+
+
 def tag_object(
     tag: str,
     db: pw.PostgresqlDatabase,
     project_id: uuid.UUID | str,
-    analysis_id: str,
     object_id: uuid.UUID | str,
-    filename: str | None = None,
-):
+) -> crud.Result:
     if not is_valid_tag(tag):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
 
-    with db.atomic():
-        # TODO more elegant solution for filename being None?
-        try:
-            result, _ = crud.Result.get_or_create(
-                client_id=analysis_id,  # the `client_id` column holds the analysis id
-                object_id=object_id,
-                filename=filename or "data.bin",
-            )
-        except pw.IntegrityError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"The object ID {object_id} is already persisted for analysis {analysis_id}, but with a "
-                f"different filename than {filename or 'data.bin'}.",
-            )
+    with db_session(db):
+        result, _ = crud.Result.get_or_create(object_id=object_id)  # get or create for legacy reasons
         tag, _ = crud.Tag.get_or_create(tag_name=tag, project_id=project_id)
         crud.TaggedResult.get_or_create(tag=tag, result=result)
+
+        result.touch()
+
+    return result
 
 
 class LocalUploadResponse(BaseModel):
@@ -151,10 +169,13 @@ async def submit_intermediate_result_to_local(
     object_id = uuid.uuid4()
     object_name = f"local/{project_id}/{object_id}"
 
+    if tag is not None and not is_valid_tag(tag):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid tag `{tag}`")
+
+    create_result(object_id=object_id, analysis_id=analysis_id, project_id=project_id, db=db, filename=file.filename)
+
     if tag is not None:
-        tag_object(
-            tag=tag, db=db, project_id=project_id, analysis_id=analysis_id, object_id=object_id, filename=file.filename
-        )
+        tag_object(tag=tag, db=db, project_id=project_id, object_id=object_id)
 
     await run_in_threadpool(
         s3.put_object,
@@ -222,7 +243,7 @@ async def delete_local_results(
         project_id=project_id,
     )
 
-    with db.atomic():
+    with db_session(db):
         crud.Result.delete().where(crud.Result.object_id.in_(deleted_object_ids)).execute()
         crud.Tag.delete().where(crud.Tag.project_id == project_id).execute()
 
@@ -279,7 +300,7 @@ async def get_project_tags(
 ):
     """Get a list of tags assigned to the project for an analysis.
     Returns a 200 on success."""
-    with db.atomic():
+    with db_session(db):
         db_tags = crud.Tag.select().where(crud.Tag.project_id == project_id)
 
     return LocalTagListResponse(
@@ -314,7 +335,6 @@ async def create_object_tag(
     db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
     s3: Annotated[Minio, Depends(get_local_s3)],
     request: Request,
-    filename: str | None = None,
 ):
     """Tag a specific object and return that file.
     Returns a 200 on success."""
@@ -330,14 +350,7 @@ async def create_object_tag(
     s3_response.close()
     s3_response.release_conn()
 
-    tag_object(tag_name, db, project_id, analysis_id, object_id, filename)
-
-    with db.atomic():
-        result = (
-            crud.Result.select()
-            .where((crud.Result.object_id == object_id) & (crud.Result.client_id == analysis_id))
-            .get()
-        )
+    result = tag_object(tag_name, db, project_id, object_id)
 
     return LocalTaggedResult(
         filename=result.filename,
@@ -360,13 +373,16 @@ async def get_results_by_project_tag(
 ):
     """Get a list of files assigned to a tag.
     Returns a 200 on success."""
-    with db.atomic():
+    with db_session(db):
         db_tagged_results = (
             crud.Result.select()
             .join(crud.TaggedResult)
             .join(crud.Tag)
             .where((crud.Tag.project_id == project_id) & (crud.Tag.tag_name == tag_name))
         )
+
+        for result in db_tagged_results:
+            result.touch()
 
     return LocalTaggedResultListResponse(
         results=[
@@ -396,6 +412,7 @@ async def retrieve_intermediate_result_from_local(
     object_id: uuid.UUID,
     settings: Annotated[Settings, Depends(get_settings)],
     s3: Annotated[Minio, Depends(get_local_s3)],
+    db: Annotated[PooledPostgresqlDatabase, Depends(get_postgres_db)],
 ):
     """Get a local result as file."""
     s3_response = await run_in_threadpool(
@@ -406,6 +423,14 @@ async def retrieve_intermediate_result_from_local(
         object_id=object_id,
         analysis_id=analysis_id,
     )
+
+    try:
+        with db_session(db):
+            touch_result(object_id)
+    except (pw.PeeweeException, DatabaseError) as e:
+        s3_response.close()
+        s3_response.release_conn()
+        raise e
 
     # Manually iterate the response here to properly close the response because StreamingResponse does not do it
     # automatically.
@@ -461,7 +486,7 @@ async def delete_local_result(
     else:
         s3.remove_object(settings.s3.bucket, f"local/{project_id}/{object_id}")
 
-    with db.atomic():
+    with db_session(db):
         crud.Result.delete().where(crud.Result.object_id == object_id).execute()
 
 
@@ -489,14 +514,8 @@ async def upload_local_file(
     """Upload a local file directly to the FLAME Hub so that the requesting service does not have to load the file in
     its working memory to use the intermediate upload endpoint. Returns a 200 on success. This endpoint returns a link
     with which it can be retrieved."""
-    # Check for filename in database. If there is no filename, use object_id per default.
-    filename = str(object_id)
-    with db.atomic():
-        result = crud.Result.select().where(
-            (crud.Result.object_id == object_id) & (crud.Result.client_id == analysis_id)
-        )
-        if result.count() == 1:
-            filename = result.get().filename
+    with db_session(db):
+        result = touch_result(object_id)
 
     s3_response = await run_in_threadpool(
         _get_object_from_s3,
@@ -510,7 +529,7 @@ async def upload_local_file(
     try:
         file = UploadFile(
             file=s3_response,
-            filename=filename,
+            filename=result.filename if result is not None else str(object_id),  # legacy condition
             headers=s3_response.headers,
         )
 

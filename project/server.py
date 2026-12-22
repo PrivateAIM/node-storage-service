@@ -1,9 +1,11 @@
+import asyncio
 import logging.config
-from contextlib import asynccontextmanager, ExitStack
+from contextlib import asynccontextmanager, ExitStack, suppress
 import ssl
 import uuid
 import time
 from typing import Annotated
+from datetime import timedelta
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from flame_hub import CoreClient, StorageClient, HubAPIError
@@ -18,18 +20,23 @@ from starlette import status
 import truststore
 from opendp.mod import enable_features
 
-from project import crypto
+from project import crypto, crud
 from project.config import CryptoProvider, Settings
-from project.crud import proxy as db_proxy
+from project.crud import proxy as db_proxy, Result
 from project.jwks import JWKSCache
 from project.models import AppState
 from project.routers import final, intermediate, local
 from project.version import __version__
 from project.utils import load_pyproject, load_readme
 from project.dependencies import get_start_time
+from project.utils import utc_now
+
+
+_CLEANUP_LOCK_ID = 1337
 
 
 _app: FastAPI | None = None
+logger = logging.getLogger(__name__)
 
 
 def init_db(db: PooledPostgresqlDatabase | pw.PostgresqlDatabase) -> None:
@@ -97,10 +104,59 @@ def _get_node_id(s: Settings, core_client: CoreClient) -> uuid.UUID:
     return nodes[0].id
 
 
+def cleanup_job(minio: Minio, postgres: PooledPostgresqlDatabase, ttl: timedelta, bucket: str) -> None:
+    with postgres.connection_context():
+        acquired = postgres.execute_sql("SELECT pg_try_advisory_lock(%s)", (_CLEANUP_LOCK_ID,)).fetchone()[0]
+
+        if not acquired:
+            logger.debug("Cleanup already running in another worker, skipping...")
+            return
+
+        try:
+            logger.debug("Running cleanup...")
+            cutoff = utc_now() - ttl
+
+            results_to_delete = list(
+                crud.Result.select(crud.Result.object_id, crud.Result.project_id).where(
+                    crud.Result.last_accessed < cutoff
+                )
+            )
+
+            successful, not_successful = [], []
+            for result in results_to_delete:
+                try:
+                    minio.remove_object(bucket_name=bucket, object_name=f"local/{result.project_id}/{result.object_id}")
+                except S3Error:
+                    not_successful.append(result.object_id)
+                    logger.exception("Failed to remove local file %s", result.object_id)
+                else:
+                    successful.append(result.object_id)
+
+            crud.Result.delete().where(crud.Result.object_id.in_(successful)).execute()
+
+            logger.debug(
+                "Tried to delete %s local files: %s successful, %s not successful",
+                len(results_to_delete),
+                len(successful),
+                len(not_successful),
+            )
+        finally:
+            postgres.execute_sql("SELECT pg_advisory_unlock(%s)", (_CLEANUP_LOCK_ID,))
+
+
+async def cleanup_loop(interval: int, *args, **kwargs) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(cleanup_job, *args, **kwargs)
+        except Exception:
+            logger.exception("Cleanup failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger = logging.getLogger(__name__)
     stack = ExitStack()
+    cleanup_task = None
 
     try:
         s = Settings()
@@ -170,6 +226,9 @@ async def lifespan(app: FastAPI):
         )
         stack.callback(postgres.close_all)
 
+        # Set the timedelta here so it can be used by Result.touch().
+        Result.stale_threshold = timedelta(hours=s.postgres.stale_threshold)
+
         init_db(postgres)
         logger.info("Connected to database at port %s to store tags and results.", s.postgres.port)
 
@@ -188,10 +247,28 @@ async def lifespan(app: FastAPI):
 
         # Enable OpenDP features.
         enable_features("contrib", "idealized-numerics")
-        logger.info("Enabled OpenDP's 'floating-point' and 'contrib' features.")
+        logger.info("Enabled OpenDP's 'idealized-numerics' and 'contrib' features.")
+
+        # Start the cleanup loop.
+        interval = s.cleanup_interval * 3_600  # Cleanup interval in seconds.
+        cleanup_task = asyncio.create_task(
+            cleanup_loop(
+                interval=interval,
+                minio=minio,
+                postgres=postgres,
+                ttl=timedelta(days=s.s3.TTL),
+                bucket=s.s3.bucket,
+            )
+        )
 
         yield
     finally:
+        # Cancel the cleanup task.
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
+
         # Close all clients that were already registered.
         stack.close()
         logger.info("Successfully closed all database and client connections.")
